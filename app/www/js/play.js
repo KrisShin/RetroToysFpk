@@ -313,6 +313,209 @@ function armAutoFullscreen() {
 }
 armAutoFullscreen();
 
+// ---------------------------------------------------------------- 手柄布局调整
+
+const PAD_ITEMS = [
+  { sel: ".ejs_dpad_main", label: "方向键" },
+  { sel: ".b_a", label: "A" },
+  { sel: ".b_b", label: "B" },
+  { sel: ".b_l", label: "L" },
+  { sel: ".b_r", label: "R" },
+  { sel: ".b_start", label: "开始" },
+  { sel: ".b_select", label: "选择" },
+  { sel: ".b_speed_fast", label: "加速" },
+  { sel: ".b_speed_slow", label: "减速" },
+];
+
+function padLayoutKey() {
+  return "retrotoys.pad." + (state.system?.key || state.core || "default");
+}
+function loadPadLayout() {
+  try {
+    return JSON.parse(localStorage.getItem(padLayoutKey()) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+function savePadLayout(v) {
+  try {
+    localStorage.setItem(padLayoutKey(), JSON.stringify(v));
+  } catch {}
+}
+function padEl(sel) {
+  return document.querySelector("#game " + sel);
+}
+
+/** 把单个按键的偏移/缩放写进元素；方向键用宽高缩放，保证触控坐标仍然正确。 */
+function applyPadItem(sel, cfg) {
+  const el = padEl(sel);
+  if (!el) return;
+  const dx = cfg?.dx || 0;
+  const dy = cfg?.dy || 0;
+  const scale = cfg?.scale || 1;
+  if (sel === ".ejs_dpad_main") {
+    el.style.width = `${scale * 100}%`;
+    el.style.height = `${scale * 100}%`;
+    el.style.left = `${(1 - scale) * 50}%`;
+    el.style.top = `${(1 - scale) * 50}%`;
+    el.style.setProperty("--dpad-scale", String(scale));
+    el.style.transform = `translate(${dx}px, ${dy}px)`;
+  } else if (dx || dy || scale !== 1) {
+    el.style.transformOrigin = "center center";
+    el.style.transform = `translate(${dx}px, ${dy}px) scale(${scale})`;
+  } else {
+    el.style.transform = "";
+  }
+}
+
+function applyPadLayout() {
+  const layout = loadPadLayout();
+  for (const item of PAD_ITEMS) applyPadItem(item.sel, layout[item.sel]);
+}
+
+let padEdit = null;
+let padDrag = null;
+
+function findPadItem(target) {
+  if (!target || !target.closest) return null;
+  for (const item of PAD_ITEMS) {
+    const el = target.closest(item.sel);
+    if (el) return { item, el };
+  }
+  return null;
+}
+
+function syncPadSelection() {
+  document.querySelectorAll(".pad-selected").forEach((el) => el.classList.remove("pad-selected"));
+  if (!padEdit?.selected) return;
+  padEl(padEdit.selected)?.classList.add("pad-selected");
+}
+
+function stopPadTouch(e) {
+  if (!padEdit) return;
+  if (e.target && e.target.closest && e.target.closest("#game")) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+
+function onPadPointerDown(e) {
+  if (!padEdit) return;
+  if (e.target.closest && e.target.closest(".pad-editor")) return;
+  const hit = findPadItem(e.target);
+  if (!hit) return;
+  e.preventDefault();
+  e.stopPropagation();
+  padEdit.selected = hit.item.sel;
+  syncPadSelection();
+  const layout = loadPadLayout();
+  const cfg = Object.assign({ dx: 0, dy: 0, scale: 1 }, layout[hit.item.sel] || {});
+  padEdit.range.value = String(cfg.scale);
+  padDrag = {
+    sel: hit.item.sel,
+    sx: e.clientX,
+    sy: e.clientY,
+    baseDx: cfg.dx,
+    baseDy: cfg.dy,
+    dx: cfg.dx,
+    dy: cfg.dy,
+    scale: cfg.scale,
+  };
+}
+
+function onPadPointerMove(e) {
+  if (!padDrag) return;
+  e.preventDefault();
+  padDrag.dx = padDrag.baseDx + (e.clientX - padDrag.sx);
+  padDrag.dy = padDrag.baseDy + (e.clientY - padDrag.sy);
+  applyPadItem(padDrag.sel, { dx: padDrag.dx, dy: padDrag.dy, scale: padDrag.scale });
+}
+
+function onPadPointerUp() {
+  if (!padDrag) return;
+  const layout = loadPadLayout();
+  layout[padDrag.sel] = { dx: padDrag.dx, dy: padDrag.dy, scale: padDrag.scale };
+  savePadLayout(layout);
+  padDrag = null;
+}
+
+function openPadEditor() {
+  if (padEdit) return;
+  if (!state.emulatorReady) {
+    toast("开始游戏后再调整手柄布局");
+    return;
+  }
+  const stage = document.querySelector(".play-stage");
+  if (!stage) return;
+  document.body.classList.add("pad-editing");
+  const box = document.createElement("div");
+  box.id = "pad-editor";
+  box.className = "pad-editor";
+  box.innerHTML =
+    '<span class="tip">拖动按钮调整位置</span>' +
+    '<label>大小<input id="pad-size" type="range" min="0.6" max="1.8" step="0.05" value="1" /></label>' +
+    '<button type="button" id="pad-reset" class="btn ghost">重置</button>' +
+    '<button type="button" id="pad-done" class="btn">完成</button>';
+  stage.appendChild(box);
+  padEdit = { selected: null, box, range: box.querySelector("#pad-size") };
+
+  box.querySelector("#pad-done").addEventListener("click", closePadEditor);
+  box.querySelector("#pad-reset").addEventListener("click", () => {
+    try {
+      localStorage.removeItem(padLayoutKey());
+    } catch {}
+    for (const item of PAD_ITEMS) applyPadItem(item.sel, null);
+    padEdit.selected = null;
+    padEdit.range.value = "1";
+    syncPadSelection();
+    toast("已恢复默认布局");
+  });
+  padEdit.range.addEventListener("input", () => {
+    if (!padEdit?.selected) return;
+    const sel = padEdit.selected;
+    const layout = loadPadLayout();
+    const cfg = Object.assign({ dx: 0, dy: 0, scale: 1 }, layout[sel] || {});
+    cfg.scale = Number(padEdit.range.value);
+    layout[sel] = cfg;
+    savePadLayout(layout);
+    applyPadItem(sel, cfg);
+  });
+
+  // 编辑时拦住游戏输入（EmulatorJS 监听的是 touch 事件）
+  document.addEventListener("pointerdown", onPadPointerDown, true);
+  document.addEventListener("pointermove", onPadPointerMove, true);
+  document.addEventListener("pointerup", onPadPointerUp, true);
+  document.addEventListener("pointercancel", onPadPointerUp, true);
+  document.addEventListener("touchstart", stopPadTouch, { capture: true, passive: false });
+  document.addEventListener("touchmove", stopPadTouch, { capture: true, passive: false });
+  document.addEventListener("touchend", stopPadTouch, { capture: true, passive: false });
+  document.addEventListener("touchcancel", stopPadTouch, { capture: true, passive: false });
+  try {
+    window.EJS_emulator?.pause?.();
+  } catch {}
+}
+
+function closePadEditor() {
+  if (!padEdit) return;
+  document.removeEventListener("pointerdown", onPadPointerDown, true);
+  document.removeEventListener("pointermove", onPadPointerMove, true);
+  document.removeEventListener("pointerup", onPadPointerUp, true);
+  document.removeEventListener("pointercancel", onPadPointerUp, true);
+  document.removeEventListener("touchstart", stopPadTouch, true);
+  document.removeEventListener("touchmove", stopPadTouch, true);
+  document.removeEventListener("touchend", stopPadTouch, true);
+  document.removeEventListener("touchcancel", stopPadTouch, true);
+  padEdit.box.remove();
+  padEdit = null;
+  padDrag = null;
+  document.querySelectorAll(".pad-selected").forEach((el) => el.classList.remove("pad-selected"));
+  document.body.classList.remove("pad-editing");
+  applyPadLayout();
+  try {
+    window.EJS_emulator?.play?.();
+  } catch {}
+}
+
 function showStartHint() {
   if ($("#start-hint")) return;
   const stage = $(".play-stage");
@@ -376,6 +579,7 @@ window.EJS_onGameStart = function () {
   // 给 core 一点点时间创建 / 恢复音频上下文，再做兜底检查
   setTimeout(ensureAudio, 300);
   fitCanvas();
+  applyPadLayout();
   setTimeout(fitCanvas, 300);   // aspect 这时才稳定
   setTimeout(fitCanvas, 1000);
 };
@@ -513,6 +717,9 @@ $("#fullscreen").addEventListener("click", () => {
   if (!document.fullscreenElement) stage.requestFullscreen?.();
   else document.exitFullscreen?.();
 });
+
+$("#pad-layout").addEventListener("click", openPadEditor);
+$("#pad-layout-float").addEventListener("click", openPadEditor);
 $("#save-state").addEventListener("click", async () => {
   try {
     const gm = window.EJS_emulator?.gameManager;

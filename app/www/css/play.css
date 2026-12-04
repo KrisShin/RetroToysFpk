@@ -212,6 +212,8 @@
   .play-body .ejs_virtualGamepad_left,
   .play-body .ejs_virtualGamepad_right {
     bottom: calc(46px + env(safe-area-inset-bottom, 0px)) !important;
+    /* 左右容器统一高度，L/R 才能在同一条水平线上 */
+    height: 125px !important;
   }
   .play-body .ejs_virtualGamepad_left { left: calc(8px + env(safe-area-inset-left, 0px)) !important; }
   .play-body .ejs_virtualGamepad_right { right: calc(12px + env(safe-area-inset-right, 0px)) !important; }
@@ -223,12 +225,15 @@
     left: 50% !important;
     margin-left: 0 !important;
     transform: translateX(-50%);
-    width: auto !important;
+    width: max-content !important;
     height: auto !important;
     bottom: calc(4px + env(safe-area-inset-bottom, 0px)) !important;
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     align-items: center;
-    gap: 10px;
+    gap: 6px 10px;
+    max-width: calc(100vw - 12px);
   }
   .play-body .ejs_virtualGamepad_bottom .ejs_virtualGamepad_button {
     position: relative !important;
@@ -268,7 +273,70 @@
     font-size: 25px !important;
   }
 
-  /* 方向键条加宽，视觉尺寸与其他按键一致 */
-  .play-body .ejs_dpad_horizontal { height: 40px; }
-  .play-body .ejs_dpad_vertical { width: 40px; }
+  /* 方向键条加宽，视觉尺寸与其他按键一致；--dpad-scale 由布局编辑器写入 */
+  .play-body .ejs_dpad_horizontal { height: calc(40px * var(--dpad-scale, 1)); }
+  .play-body .ejs_dpad_vertical { width: calc(40px * var(--dpad-scale, 1)); }
+}
+
+/* ---------------------------------------------------------------- 手柄布局编辑器 */
+
+#pad-layout { display: none; }
+@media (pointer: coarse) {
+  #pad-layout { display: inline-flex; }
+}
+
+/* 全屏时顶栏不可见，用画布左上角的浮动入口进入布局编辑 */
+.pad-float {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 25;
+  display: none;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(12, 14, 20, .72);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .play-stage:fullscreen .pad-float { display: inline-flex; }
+  .play-stage:-webkit-full-screen .pad-float { display: inline-flex; }
+}
+
+.pad-editor {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 16px);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(12, 14, 20, .94);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pad-editor .tip { color: rgba(255, 255, 255, .72); }
+.pad-editor label { display: inline-flex; align-items: center; gap: 6px; }
+.pad-editor input[type="range"] { width: 110px; accent-color: var(--accent); }
+.pad-editor .btn { height: 30px; padding: 0 10px; font-size: 12px; }
+
+.pad-editing .ejs_virtualGamepad_button,
+.pad-editing .ejs_dpad_main {
+  outline: 2px dashed rgba(255, 255, 255, .55);
+  outline-offset: 3px;
+  touch-action: none;
+}
+.pad-editing .pad-selected {
+  outline-style: solid;
+  outline-color: var(--accent);
 }
