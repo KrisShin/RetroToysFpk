@@ -6,7 +6,7 @@ APP_DIR="${TRIM_APPDEST}/server"
 WWW_DIR="${TRIM_APPDEST}/www"
 DATA_DIR="${TRIM_PKGVAR}"
 SOCKET_PATH="${TRIM_APPDEST}/app.sock"
-GATEWAY_PREFIX="/app/RetroToys"
+GATEWAY_PREFIX="/app/com.kris.retrotoys"
 
 LOG_FILE="${TRIM_PKGVAR}/info.log"
 PID_FILE="${TRIM_PKGVAR}/app.pid"

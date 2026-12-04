@@ -1,13 +1,13 @@
 {
   ".url": {
-    "RetroToys.Application": {
+    "com.kris.retrotoys.Application": {
       "title": "RetroToys",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "",
-      "gatewayPrefix": "/app/RetroToys",
+      "gatewayPrefix": "/app/com.kris.retrotoys",
       "gatewaySocket": "app.sock",
-      "url": "/app/RetroToys/",
+      "url": "/app/com.kris.retrotoys/",
       "allUsers": true,
       "feature": {
         "app": {

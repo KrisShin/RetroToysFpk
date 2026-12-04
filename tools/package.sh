@@ -53,7 +53,7 @@ else
     fnpack build "$@"
 fi
 
-OUT="${ROOT}/RetroToys.fpk"
-mv -f "${STAGE}/RetroToys.fpk" "${OUT}"
+OUT="${ROOT}/com.kris.retrotoys.fpk"
+mv -f "${STAGE}"/*.fpk "${OUT}"
 chmod 644 "${OUT}" 2>/dev/null || true
 echo "built: ${OUT}"

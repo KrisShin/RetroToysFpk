@@ -21,7 +21,7 @@ const { detectSystem, listSystems, getSystem, allExtensions } = require("./syste
 
 const PORT = Number(process.env.PORT || 0);
 const SOCKET_PATH = process.env.SOCKET_PATH || "";
-const GATEWAY_PREFIX = (process.env.GATEWAY_PREFIX || "/app/RetroToys").replace(/\/+$/, "");
+const GATEWAY_PREFIX = (process.env.GATEWAY_PREFIX || "/app/com.kris.retrotoys").replace(/\/+$/, "");
 const WWW_DIR = path.resolve(process.env.RETRO_WWW_DIR || path.join(__dirname, "..", "www"));
 const DATA_DIR = path.resolve(process.env.RETRO_DATA_DIR || path.join(__dirname, "..", "..", "devdata", "data"));
 const SAVE_DIR = path.resolve(process.env.RETRO_SAVE_DIR || path.join(DATA_DIR, "saves"));

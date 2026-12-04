@@ -2,10 +2,10 @@
   "data-share": {
     "shares": [
       {
-        "name": "RetroToys/roms"
+        "name": "com.kris.retrotoys/roms"
       },
       {
-        "name": "RetroToys/saves"
+        "name": "com.kris.retrotoys/saves"
       }
     ]
   }
