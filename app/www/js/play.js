@@ -284,6 +284,35 @@ function ensureAudio() {
 
 // ---------------------------------------------------------------- 开始提示
 
+// ---------------------------------------------------------------- 手机自动全屏
+
+/**
+ * 手机/平板点「开始游戏」时顺手进入全屏：既隐藏地址栏腾出高度，
+ * 也能让非全屏时看不到的肩键回到可视区域。全屏请求必须发生在
+ * 用户手势里，所以挂在开始按钮的 pointerup/click 上。
+ * iPhone Safari 不支持元素全屏时会静默跳过。
+ */
+function armAutoFullscreen() {
+  if (!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches)) return;
+  const stage = document.querySelector(".play-stage");
+  if (!stage) return;
+  let lastTry = 0;
+  const enter = (e) => {
+    const t = e.target;
+    if (!t || !t.closest || !t.closest(".ejs_start_button")) return;
+    if (document.fullscreenElement || Date.now() - lastTry < 1500) return;
+    lastTry = Date.now();
+    const req = stage.requestFullscreen || stage.webkitRequestFullscreen;
+    if (!req) return;
+    try {
+      const p = req.call(stage, { navigationUI: "hide" });
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {}
+  };
+  document.addEventListener("click", enter, false);
+}
+armAutoFullscreen();
+
 function showStartHint() {
   if ($("#start-hint")) return;
   const stage = $(".play-stage");
