@@ -10,6 +10,16 @@ work/
 ref/
 devdata/
 
+# 本地工具与凭据（绝不入库）
+.tools/
+.secrets/
+.claude-home/
+.claude-env.sh
+.fnpack-config/
+.fnpack-home/
+.npmcache/
+claude
+
 # 系统与编辑器
 .DS_Store
 Thumbs.db
