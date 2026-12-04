@@ -324,11 +324,20 @@ function fitCanvas() {
   // 取整到偶数，避免某些 core 对奇数尺寸敏感
   w = Math.max(2, Math.round(w / 2) * 2);
   h = Math.max(2, Math.round(h / 2) * 2);
+  // 尺寸没变就不写内联样式：手机地址栏收起/展开会连续触发 resize，
+  // 反复改 canvas 尺寸会让核心重建缓冲，表现为掉帧和音频爆音。
+  if (cv.style.width === w + "px" && cv.style.height === h + "px") return;
   cv.style.width = w + "px";
   cv.style.height = h + "px";
 }
 
-window.addEventListener("resize", fitCanvas);
+let fitTimer = 0;
+function scheduleFitCanvas(delay = 150) {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(fitCanvas, delay);
+}
+
+window.addEventListener("resize", () => scheduleFitCanvas(150));
 window.addEventListener("orientationchange", () => setTimeout(fitCanvas, 300));
 
 window.EJS_onGameStart = function () {
@@ -429,6 +438,30 @@ async function boot() {
   window.EJS_disableDatabases = true;
   window.EJS_disableLocalStorage = false;
   window.EJS_defaultOptions = { "save-state-location": "browser" };
+  // 手机（触屏）上给 mGBA 开自动跳帧：CPU 跟不上时丢渲染帧保音频，
+  // 画面会略顿但声音不爆。桌面/键鼠不启用，保持满帧。
+  const touchOnly = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+  if (touchOnly && state.core === "mgba") {
+    window.EJS_defaultOptions["mgba_frameskip"] = "auto";
+    // EmulatorJS 只有在本地已有该游戏设置时才会把 defaultOptions 合并进
+    // retroarch.cfg；首次游玩时先种一条设置，确保跳帧真正生效。
+    try {
+      const gid = parseInt(String(gameId).slice(0, 8), 16) || 1;
+      window.EJS_gameID = gid;
+      const key = `ejs-${gid}-${state.system ? state.system.key : state.core}-${state.game.name}-settings`;
+      const saved = JSON.parse(localStorage.getItem(key) || "{}");
+      if (!saved.settings || typeof saved.settings !== "object") saved.settings = {};
+      if (!saved.controlSettings || typeof saved.controlSettings !== "object") saved.controlSettings = {};
+      if (!Array.isArray(saved.cheats)) saved.cheats = [];
+      if (!("mgba_frameskip" in saved.settings)) saved.settings.mgba_frameskip = "auto";
+      localStorage.setItem(key, JSON.stringify(saved));
+    } catch {}
+  }
+  // 多线程核心：服务端在 localhost/HTTPS 下发送 COOP/COEP，浏览器支持
+  // SharedArrayBuffer 时会加载 mGBA 的 *-thread-wasm；手机上音频线程独立后
+  // 爆音和掉帧会明显减少。注意必须用 crossOriginIsolated 判断：COOP/COEP 在
+  // http://局域网IP 下会被浏览器忽略，此时 EJS_threads=true 会直接报错。
+  window.EJS_threads = state.core === "mgba" && window.crossOriginIsolated === true;
   if (biosUrl) window.EJS_biosUrl = biosUrl;
 
   // 未点击启动前 canvas 是空的，给用户一个明确提示

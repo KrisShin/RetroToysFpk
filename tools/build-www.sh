@@ -90,7 +90,7 @@ echo "== cores"
 : > "$DEST/cores/.manifest"
 for c in $CORES; do
   ok=0
-  for suffix in "-wasm.data" "-legacy-wasm.data"; do
+  for suffix in "-wasm.data" "-legacy-wasm.data" "-thread-wasm.data" "-thread-legacy-wasm.data"; do
     if [ -f "$EJS_SRC/cores/$c$suffix" ]; then
       cp -f "$EJS_SRC/cores/$c$suffix" "$DEST/cores/"
       ok=1

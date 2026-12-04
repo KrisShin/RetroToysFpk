@@ -28,7 +28,7 @@ fnpack build --help
 
 ## 2. 获取 EmulatorJS 运行时
 
-仓库已经入库了运行时的**源码性文件**（`loader.js`、`emulator.min.js`、CSS、`src/`、`compression/`、`localization/`、`cores/cores.json` 等），但没有入库体积较大的 wasm 核心二进制（`app/www/emulatorjs/cores/*.data`，约 67 MB，已由 `.gitignore` 排除）。clone 后只需补齐这些核心即可打包。
+仓库已经入库了运行时的**源码性文件**（`loader.js`、`emulator.min.js`、CSS、`src/`、`compression/`、`localization/`、`cores/cores.json` 等），但没有入库体积较大的 wasm 核心二进制（`app/www/emulatorjs/cores/*.data`，约 142 MB，含线程版，已由 `.gitignore` 排除）。clone 后只需补齐这些核心即可打包。
 
 ### 2.1 下载 4.2.3 发布包（推荐）
 
@@ -70,15 +70,15 @@ EJS_SRC=~/EmulatorJS/data tools/build-www.sh
 脚本会：
 
 - 复制 `loader.js`、CSS、`version.json`、`src/`、`compression/`；
-- 按 24 种机型清单复制 25 个核心的 `-wasm.data` / `-legacy-wasm.data`（共 50 个文件）；
+- 按 24 种机型清单复制 25 个核心的 `-wasm.data` / `-legacy-wasm.data` / `-thread-wasm.data` / `-thread-legacy-wasm.data`（共 100 个文件；线程核心在开启 COOP/COEP 后由浏览器自动选用，手机端更稳）；
 - 复制 `cores/cores.json`、`cores/reports/*.json` 与 `LICENSE`；
 - **不会覆盖已存在的 `emulator.min.js` 与 `localization/*.json`**（见第 5 节）。
 
 完成后检查：
 
 ```bash
-du -sh app/www/emulatorjs                 # 约 71 MB
-find app/www/emulatorjs/cores -name '*.data' | wc -l   # 50
+du -sh app/www/emulatorjs                 # 约 142 MB
+find app/www/emulatorjs/cores -name '*.data' | wc -l   # 100
 ```
 
 ---
@@ -168,6 +168,6 @@ node app/server/server.js
 |---|---|
 | `package.sh` 报 `app/www/emulatorjs 不完整` | 未执行 `tools/build-www.sh`，缺少 `loader.js` 或核心 |
 | 模拟器能启动但游戏黑屏 / 无画面 | 确认 `cores/*.data` 与 `cores/cores.json` 均已生成；检查浏览器控制台是否 404 |
-| 重新 clone 后包体很小（约 3 MB） | 正常，wasm 核心未入库，执行一次 `build-www.sh` 后会恢复到约 71 MB |
+| 重新 clone 后包体很小（约 3 MB） | 正常，wasm 核心未入库，执行一次 `build-www.sh` 后会恢复到约 142 MB |
 | 设置菜单又变回英文 | `emulator.min.js` 或 `zh-CN.json` 被上游文件覆盖，恢复仓库版本即可 |
 | 网关部署后 `/api/*` 返回 401 | 请求没有经过飞牛网关，缺少 `X-Trim-Userid`；本地调试请勿设置 `SOCKET_PATH` |

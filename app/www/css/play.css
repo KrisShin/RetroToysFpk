@@ -198,3 +198,26 @@
   }
   .start-hint { bottom: 10px; }
 }
+
+/*
+ * 触屏横屏：虚拟手柄给刘海、圆角和底部手势条留出安全距离。
+ * 基础偏移沿用 EmulatorJS（左右 10px、底部 50px），再叠加 safe-area inset，
+ * 并额外留 12px 视觉余量，避免按键贴住屏幕边缘或被手势条误触。
+ */
+@media (orientation: landscape) and (pointer: coarse) {
+  .play-body .ejs_virtualGamepad_left {
+    left: calc(10px + env(safe-area-inset-left, 0px) + 12px);
+    bottom: calc(50px + env(safe-area-inset-bottom, 0px) + 8px);
+  }
+  .play-body .ejs_virtualGamepad_right {
+    right: calc(10px + env(safe-area-inset-right, 0px) + 12px);
+    bottom: calc(50px + env(safe-area-inset-bottom, 0px) + 8px);
+  }
+  .play-body .ejs_virtualGamepad_bottom {
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px) + 8px);
+  }
+  /* 顶排按键（如快速存档）同样抬高，避开底部手势条 */
+  .play-body .ejs_virtualGamepad_top {
+    bottom: calc(250px + env(safe-area-inset-bottom, 0px) + 8px);
+  }
+}

@@ -527,8 +527,18 @@ route("GET", "/api/games/:id/rom", async (req, res, params) => {
   const stat = await fsp.stat(abs).catch(() => null);
   if (!stat || !stat.isFile()) return sendError(res, 404, "rom file missing");
   const filename = encodeURIComponent(game.file);
-  return sendFile(req, res, abs, stat, "private, max-age=60", {
+  // ROM 体积大（GBA 常见 8–16 MB），飞牛中继带宽只有 2 Mbps 时首次加载要
+  // 半分钟以上。这里给 ROM 加 ETag + 强制重验证：浏览器把文件缓存住，
+  // 之后每次打开只发一个很小的条件请求，未改动就返回 304，几乎不耗流量。
+  const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const cacheControl = "private, max-age=0, must-revalidate";
+  if (req.headers["if-none-match"] === etag) {
+    res.writeHead(304, { ETag: etag, "Cache-Control": cacheControl });
+    return res.end();
+  }
+  return sendFile(req, res, abs, stat, cacheControl, {
     "Content-Disposition": `inline; filename*=UTF-8''${filename}`,
+    ETag: etag,
   });
 });
 
@@ -763,6 +773,22 @@ route("GET", "/api/boxart/:id", async (req, res, params) => {
 
 async function handle(req, res) {
   const rawUrl = req.url || "/";
+  // 开启跨源隔离：允许 SharedArrayBuffer，EmulatorJS 才能加载 *-thread-wasm
+  // 多线程核心（mGBA / snes9x 等在手机上跑得更稳，音频不易爆音）。
+  //
+  // 注意：浏览器只在「可信来源」（HTTPS 或 localhost）上接受 COOP/COEP。
+  // 手机通过 http://局域网IP 访问时这两个头会被忽略并打印警告，某些浏览器
+  // 还会因此拒绝加载页面，所以只在本机或 HTTPS 下发送；其余情况退回单线程核心。
+  const hostOnly = String(req.headers.host || "").replace(/:\d+$/, "").toLowerCase();
+  const isLocalHost = hostOnly === "localhost" || hostOnly === "127.0.0.1" || hostOnly === "::1" || hostOnly === "[::1]";
+  const isHttps = Boolean(req.socket.encrypted) || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https";
+  // 网关模式（SOCKET_PATH）下飞牛桌面本身就是 HTTPS；即使网关没有补
+  // X-Forwarded-Proto，也发送隔离头，让浏览器自行决定是否接受。
+  if (isLocalHost || isHttps || SOCKET_PATH) {
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  }
   let pathname;
   try {
     pathname = decodeURI(new URL(rawUrl, "http://localhost").pathname);
@@ -811,13 +837,24 @@ async function handle(req, res) {
 }
 
 function start() {
-  const server = http.createServer((req, res) => {
+  const handler = (req, res) => {
     handle(req, res).catch((e) => {
       log("fatal handler", e);
       if (!res.headersSent) sendError(res, 500, "internal error");
       else res.end();
     });
-  });
+  };
+  const TLS_KEY = process.env.HTTPS_KEY || "";
+  const TLS_CERT = process.env.HTTPS_CERT || "";
+  let server;
+  if (TLS_KEY && TLS_CERT) {
+    // 可选 HTTPS：手机通过局域网 IP 访问时，只有 HTTPS 才会被浏览器视为
+    // 可信来源并接受 COOP/COEP，从而启用 SharedArrayBuffer / 多线程核心。
+    const https = require("node:https");
+    server = https.createServer({ key: fs.readFileSync(TLS_KEY), cert: fs.readFileSync(TLS_CERT) }, handler);
+  } else {
+    server = http.createServer(handler);
+  }
   server.on("clientError", (err, socket) => {
     if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
   });
