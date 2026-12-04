@@ -53,10 +53,24 @@
 .emu-host {
   width: 100%;
   height: 100%;
-  display: grid;
-  place-items: center;
+  display: block;          /* 关键：不能是 grid，grid 会按内容撑高 */
+  position: relative;
+  overflow: hidden;
 }
-.emu-host canvas { max-width: 100%; max-height: 100%; image-rendering: pixelated; }
+
+/* EmulatorJS 给 #game 加的类，必须给一个确定的像素高度来源，切断反馈环 */
+.emu-host.ejs_canvas_parent {
+  height: 100%;
+  overflow: hidden;
+}
+
+.emu-host .ejs_canvas {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  image-rendering: pixelated;
+}
 
 .stage-msg {
   position: absolute;

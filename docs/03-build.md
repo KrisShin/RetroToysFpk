@@ -1,0 +1,173 @@
+# RetroToys · 构建与本地调试
+
+> 适用版本：1.0.0
+> 最后更新：2026-12-04
+> 相关脚本：[`tools/build-www.sh`](../tools/build-www.sh)、[`tools/package.sh`](../tools/package.sh)
+
+---
+
+## 1. 环境要求
+
+| 项 | 要求 | 说明 |
+|---|---|---|
+| 操作系统 | Linux x64 | fnOS / Debian 系均可；Windows 建议用 WSL |
+| Node.js | ≥ 18 | 后端零 npm 依赖；运行时环境为 fnOS 的 `nodejs_v24`（开发机建议 Node 24） |
+| fnpack | 1.3.4 | 飞牛应用打包工具，需在 `PATH` 中（fnOS 上通常是 `/usr/trim/bin/fnpack`） |
+| 7-Zip | `7z` / `7za` | 解压 EmulatorJS 发布包 |
+| 其他 | `git`、`curl`、`bash` | |
+
+检查：
+
+```bash
+node -v          # v18 及以上
+fnpack build --help
+7z | head -1
+```
+
+---
+
+## 2. 获取 EmulatorJS 运行时
+
+仓库已经入库了运行时的**源码性文件**（`loader.js`、`emulator.min.js`、CSS、`src/`、`compression/`、`localization/`、`cores/cores.json` 等），但没有入库体积较大的 wasm 核心二进制（`app/www/emulatorjs/cores/*.data`，约 67 MB，已由 `.gitignore` 排除）。clone 后只需补齐这些核心即可打包。
+
+### 2.1 下载 4.2.3 发布包（推荐）
+
+当前内置版本为 **EmulatorJS 4.2.3**，发布资产为 `4.2.3.7z`：
+
+```bash
+# 1. 下载
+curl -LO https://github.com/EmulatorJS/EmulatorJS/releases/download/v4.2.3/4.2.3.7z
+
+# 2. 解压到一个独立目录
+mkdir -p ~/EmulatorJS
+7z x 4.2.3.7z -o$HOME/EmulatorJS
+```
+
+解压后应能看到 `~/EmulatorJS/data/loader.js`、`~/EmulatorJS/data/cores/` 等目录。
+
+> 发布页：<https://github.com/EmulatorJS/EmulatorJS/releases>
+> 如果 4.2.3 资产文件名或 tag 有变化，以发布页为准，只要最终参数指向 **`data/` 目录** 即可。
+
+### 2.2 或者从 Git 仓库获取
+
+```bash
+git clone --depth 1 --branch v4.2.3 https://github.com/EmulatorJS/EmulatorJS.git ~/EmulatorJS
+```
+
+### 2.3 组装运行时
+
+```bash
+cd /path/to/RetroToysFpk
+tools/build-www.sh ~/EmulatorJS/data
+```
+
+也可以使用环境变量（脚本会自动读取 `ref/ejs/data` 作为本地兜底）：
+
+```bash
+EJS_SRC=~/EmulatorJS/data tools/build-www.sh
+```
+
+脚本会：
+
+- 复制 `loader.js`、CSS、`version.json`、`src/`、`compression/`；
+- 按 24 种机型清单复制 25 个核心的 `-wasm.data` / `-legacy-wasm.data`（共 50 个文件）；
+- 复制 `cores/cores.json`、`cores/reports/*.json` 与 `LICENSE`；
+- **不会覆盖已存在的 `emulator.min.js` 与 `localization/*.json`**（见第 5 节）。
+
+完成后检查：
+
+```bash
+du -sh app/www/emulatorjs                 # 约 71 MB
+find app/www/emulatorjs/cores -name '*.data' | wc -l   # 50
+```
+
+---
+
+## 3. 打包
+
+`tools/package.sh` 会先把 `manifest`、`ICON*.PNG`、`app/`、`cmd/`、`config/`、`wizard/` 复制到临时目录再调用 `fnpack build`，避免 `devdata/`、`ref/`、`.tools/` 等本地内容混入 fpk。
+
+### 3.1 本地调试包（不签名）
+
+```bash
+tools/package.sh --nosign
+```
+
+产物：仓库根目录 `RetroToys.fpk`，可直接在已开启开发者模式的测试设备上安装。
+
+### 3.2 正式签名包
+
+需要开发者私钥与证书：
+
+- `.secrets/developer.key`
+- `.secrets/developer.crt`
+
+```bash
+tools/package.sh
+```
+
+两个文件存在时脚本会自动传 `--key` / `--cert`；缺少时退回 `fnpack build`（等价于不签名）。`.secrets/` 已在 `.gitignore` 中，**不要提交**。外部开发者请使用自己的证书（`fnpack cert` 导入）或先用 `--nosign` 验证。
+
+> 打包前请确认 `app/www/emulatorjs/loader.js` 与核心 `.data` 已就位，否则脚本会直接报错退出。
+
+---
+
+## 4. 本地调试
+
+直接用 Node 启动后端即可，不需要 fnpack，也不需要 fnOS 网关。**不要设置 `SOCKET_PATH`**：未走网关时后端会回退为本地管理员用户（`local`），方便调试；一旦设置 `SOCKET_PATH`，缺少 `X-Trim-Userid` 的 `/api/*` 请求会被 401 拒绝。
+
+```bash
+cd /path/to/RetroToysFpk
+
+PORT=8080 \
+GATEWAY_PREFIX=/app/RetroToys \
+RETRO_ROM_DIRS="$PWD/devdata/roms" \
+RETRO_DATA_DIR="$PWD/devdata/data" \
+RETRO_WWW_DIR="$PWD/app/www" \
+node app/server/server.js
+```
+
+浏览器打开：<http://127.0.0.1:8080/app/RetroToys/>
+
+五个环境变量的作用：
+
+| 变量 | 示例 | 说明 |
+|---|---|---|
+| `PORT` | `8080` | HTTP 监听端口；未设置 `SOCKET_PATH` 时生效（默认 3000） |
+| `GATEWAY_PREFIX` | `/app/RetroToys` | 网关路径前缀，默认 `/app/RetroToys`；请求会按此前缀剥离后再路由 |
+| `RETRO_ROM_DIRS` | `$PWD/devdata/roms` | ROM 根目录，多个目录用 `:` 分隔 |
+| `RETRO_DATA_DIR` | `$PWD/devdata/data` | 配置 / BIOS 根目录，默认 `devdata/data` |
+| `RETRO_WWW_DIR` | `$PWD/app/www` | 前端静态资源目录，默认 `app/www` |
+
+补充：
+
+- 存档目录由 `RETRO_SAVE_DIR` 控制，默认是 `<RETRO_DATA_DIR>/saves`，一般不用单独设置。
+- `devdata/` 不入库，可自行创建：`mkdir -p devdata/roms/nes devdata/data/bios`，再放入测试 ROM。
+- 若只想验证模拟器页面，没有 ROM 时也可以直接访问静态页面检查汉化与布局。
+
+---
+
+## 5. ⚠️ 已修改文件：不要被上游覆盖
+
+以下两个文件在仓库中做过定制，**重新执行 `tools/build-www.sh` 时不会被覆盖**（脚本对已存在的目标文件执行跳过）：
+
+| 文件 | 定制内容 |
+|---|---|
+| `app/www/emulatorjs/emulator.min.js` | 设置菜单分区标题、选项文字汉化；核心选项名去掉冗余前缀 |
+| `app/www/emulatorjs/localization/zh-CN.json` | 396 → 409 键，补齐拼接键与核心选项值，分区标题汉化 |
+
+如需强制使用上游原版，请先备份再手动删除目标文件后重新执行脚本；但这样会丢失汉化，不建议。
+
+> 升级 EmulatorJS 版本时请注意：新版本可能引入新的设置项，需要同步更新 `emulator.min.js` 与 `zh-CN.json` 中的文案，不能只替换二进制核心。
+
+---
+
+## 6. 常见问题
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| `package.sh` 报 `app/www/emulatorjs 不完整` | 未执行 `tools/build-www.sh`，缺少 `loader.js` 或核心 |
+| 模拟器能启动但游戏黑屏 / 无画面 | 确认 `cores/*.data` 与 `cores/cores.json` 均已生成；检查浏览器控制台是否 404 |
+| 重新 clone 后包体很小（约 3 MB） | 正常，wasm 核心未入库，执行一次 `build-www.sh` 后会恢复到约 71 MB |
+| 设置菜单又变回英文 | `emulator.min.js` 或 `zh-CN.json` 被上游文件覆盖，恢复仓库版本即可 |
+| 网关部署后 `/api/*` 返回 401 | 请求没有经过飞牛网关，缺少 `X-Trim-Userid`；本地调试请勿设置 `SOCKET_PATH` |

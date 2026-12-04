@@ -47,8 +47,11 @@
 
 ## 构建
 
-> **`app/www/emulatorjs/` 不入库**（约 71 MB、25 个 wasm 核心）。`git clone` 后必须先执行第 1 步，
-> 否则打包出的应用没有模拟器内核。运行时也可用环境变量指定：`EJS_SRC=/path/to/emulatorjs/data tools/build-www.sh`。
+> **`app/www/emulatorjs/` 的源码与汉化文件已入库**，但 wasm 核心二进制
+> （`cores/*.data`，约 67 MB）不入库。`git clone` 后仍需执行第 1 步补齐核心，
+> 否则打包出的应用没有模拟器内核。也可用环境变量指定：
+> `EJS_SRC=/path/to/emulatorjs/data tools/build-www.sh`。完整说明见
+> [docs/03-build.md](docs/03-build.md)。
 
 ```bash
 # 1. 组装完全离线的 EmulatorJS 运行时（需要 EmulatorJS 4.2.3 源码）
@@ -76,7 +79,7 @@ app/
   ui/config              桌面入口（统一网关 iframe）
   ui/images/             入口图标
   www/                   前端
-  www/emulatorjs/        离线 EmulatorJS 运行时（不入库，由 build-www.sh 生成）
+  www/emulatorjs/        离线 EmulatorJS 运行时（源码入库；wasm 核心由 build-www.sh 生成）
 cmd/main                 start / stop / status 生命周期脚本
 config/privilege         run-as=package
 config/resource          RetroToys/roms、RetroToys/saves 共享目录

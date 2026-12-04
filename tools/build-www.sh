@@ -1,13 +1,21 @@
 #!/bin/bash
 # Assemble the fully offline EmulatorJS runtime into app/www/emulatorjs/
 #
-# EmulatorJS 运行时（约 71 MB）不入库，clone 后必须先跑本脚本才能打包。
+# 仓库已经包含运行时源码（loader.js / emulator.min.js / css / src / compression /
+# localization / cores.json）。本脚本只补齐发布包中的大体积二进制核心（cores/*.data），
+# 以及在文件缺失时复制基础运行时，因此 clone 后执行一次即可打包。
 #
 # Usage: tools/build-www.sh <EJS_SRC_DIR>
 #        tools/build-www.sh            # 从 EJS_SRC 环境变量或本地 ref/ejs/data 取
 #
 # <EJS_SRC_DIR> 是 EmulatorJS 发布包的 data/ 目录（内含 loader.js、cores/、src/ 等）。
 # 下载：https://github.com/EmulatorJS/EmulatorJS/releases
+#       当前内置版本 v4.2.3，对应发布资产 4.2.3.7z（解压后取其中的 data/ 目录）：
+#       curl -LO https://github.com/EmulatorJS/EmulatorJS/releases/download/v4.2.3/4.2.3.7z
+#       7z x 4.2.3.7z -o/path/to/EmulatorJS && tools/build-www.sh /path/to/EmulatorJS/data
+#
+# 注意：emulator.min.js 与 localization/zh-CN.json 已在本仓库汉化（分区标题、选项文字），
+#       重新执行本脚本时不会覆盖目标已存在的这两个文件，避免把汉化冲掉。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,15 +62,28 @@ fuse vice_x64 cap32 crocods puae
 mkdir -p "$DEST/cores" "$DEST/localization" "$DEST/src" "$DEST/compression"
 
 echo "== base runtime"
-cp -f "$EJS_SRC/loader.js" "$EJS_SRC/emulator.min.js" "$EJS_SRC/emulator.min.css" "$DEST/"
+cp -f "$EJS_SRC/loader.js" "$EJS_SRC/emulator.min.css" "$DEST/"
 [ -f "$EJS_SRC/emulator.css" ] && cp -f "$EJS_SRC/emulator.css" "$DEST/"
 cp -f "$EJS_SRC/version.json" "$DEST/" 2>/dev/null || true
 cp -f "$EJS_SRC/src/"* "$DEST/src/" 2>/dev/null || true
 cp -f "$EJS_SRC/compression/"* "$DEST/compression/" 2>/dev/null || true
 
+# emulator.min.js 已汉化（分区标题、选项文字、核心选项名），入库版本优先，不覆盖。
+if [ -f "$DEST/emulator.min.js" ]; then
+  echo "== keep existing emulator.min.js (已汉化，不覆盖)"
+else
+  cp -f "$EJS_SRC/emulator.min.js" "$DEST/"
+fi
+
 echo "== localization"
 for l in en-US zh-CN zh-TW ja-JP; do
-  [ -f "$EJS_SRC/localization/$l.json" ] && cp -f "$EJS_SRC/localization/$l.json" "$DEST/localization/"
+  [ -f "$EJS_SRC/localization/$l.json" ] || continue
+  # zh-CN.json 已汉化并补齐拼接键，入库版本优先，不覆盖。
+  if [ -f "$DEST/localization/$l.json" ]; then
+    echo "== keep existing localization/$l.json"
+  else
+    cp -f "$EJS_SRC/localization/$l.json" "$DEST/localization/"
+  fi
 done
 
 echo "== cores"
