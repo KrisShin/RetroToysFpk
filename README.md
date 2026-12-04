@@ -43,7 +43,12 @@
 2. 打开飞牛桌面上的 **RetroToys** 图标，点击右上角「扫描」。
 3. 选择游戏即可游玩。存档写入共享目录 `RetroToys/saves/{用户ID}/`，不同飞牛账号互相隔离。
 
-需要 BIOS 的机型（GBA、Mega CD、街机、Lynx、ColecoVision、Amiga），由管理员在应用内上传到 `${TRIM_PKGVAR}/bios/<system>/`。**应用不内置、不下载任何 ROM 或 BIOS。**
+BIOS 由管理员在应用内上传到 `${TRIM_PKGVAR}/bios/<system>/`，按必需程度分两类：
+
+- **必需**（缺文件则核心无法启动）：Mega CD、街机（CPS1 / CPS2 / FBNeo，含 `neogeo.zip`）、Atari Lynx、ColecoVision、Amiga。
+- **可选**：GBA —— `mgba` 核心内置开源 BIOS 替代实现（HLE），绝大多数游戏不装 BIOS 也能直接运行；只有少数会校验开机画面的游戏才需要真实的 `gba_bios.bin`。
+
+播放页对 BIOS 的处理是「有就用、没有就跳过」（`app/www/js/play.js`），不会因为缺 BIOS 而阻塞启动。**应用不内置、不下载任何 ROM 或 BIOS。**
 
 ## 构建
 

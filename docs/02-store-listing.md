@@ -39,7 +39,7 @@ RetroToys 是一个运行在飞牛 NAS 上的复古游戏站。它把开源模�
 
 - 本应用不包含任何游戏 ROM 或 BIOS，需用户自行准备并确保拥有合法使用权。
 - 首次安装约占用 71 MB 空间（含 25 个模拟核心的 WebAssembly 运行时）。
-- GBA、Mega CD、街机、Lynx、ColecoVision、Amiga 等机型需要 BIOS 时，由管理员在应用内上传。
+- Mega CD、街机、Lynx、ColecoVision、Amiga 机型需要 BIOS，由管理员在应用内上传；GBA 为可选项，核心内置开源替代实现，不装 BIOS 也能运行绝大多数游戏。
 
 **不支持**
 

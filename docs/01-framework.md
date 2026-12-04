@@ -162,6 +162,8 @@ ${TRIM_PKGVAR}/
 - 仅管理员可上传：`POST /api/bios/:system/:file` 校验 `X-Trim-Isadmin`。
 - 存放于 `${TRIM_PKGVAR}/bios/{system}/`。
 - **不随包分发任何 BIOS**，应用内不提供下载。
+- 必需性分两级（见 1.2 表）：**必需**为 Mega CD、街机、Lynx、ColecoVision、Amiga，缺文件时核心直接拒绝启动；**可选**为 GBA，`mgba` 核心自带 HLE BIOS 替代实现，未上传时用内置实现运行，仅少数校验开机画面的游戏需要真实 BIOS。
+- 播放页逻辑为「有则加载、无则跳过」：`app/www/js/play.js` 取 `/api/bios/:system` 的文件列表，只有存在 `.zip` 时才设置 `window.EJS_biosUrl`，缺失不阻塞启动。
 
 ---
 
