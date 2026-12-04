@@ -1,0 +1,25 @@
+{
+  ".url": {
+    "RetroToys.Application": {
+      "title": "RetroToys",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/RetroToys",
+      "gatewaySocket": "app.sock",
+      "url": "/app/RetroToys/",
+      "allUsers": true,
+      "feature": {
+        "app": {
+          "navigationStyle": "default",
+          "navigationBarTextStyle": "white",
+          "navigationBarBackgroundColor": "0d1017",
+          "backgroundColor": "0d1017",
+          "pageOrientation": "auto",
+          "desktopMode": "auto",
+          "hideCopyLink": false
+        }
+      }
+    }
+  }
+}

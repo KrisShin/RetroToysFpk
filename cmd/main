@@ -1,0 +1,157 @@
+#!/bin/bash
+# RetroToys 生命周期脚本：start / stop / status
+set -u
+
+APP_DIR="${TRIM_APPDEST}/server"
+WWW_DIR="${TRIM_APPDEST}/www"
+DATA_DIR="${TRIM_PKGVAR}"
+SOCKET_PATH="${TRIM_APPDEST}/app.sock"
+GATEWAY_PREFIX="/app/RetroToys"
+
+LOG_FILE="${TRIM_PKGVAR}/info.log"
+PID_FILE="${TRIM_PKGVAR}/app.pid"
+
+export PATH="/var/apps/nodejs_v24/target/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+NODE_BIN="$(command -v node 2>/dev/null || true)"
+
+# 共享目录：第一个是 ROM，第二个是存档；都提供 /var/apps/<app>/share 软链兜底
+IFS=':' read -r -a SHARES <<< "${TRIM_DATA_SHARE_PATHS:-}"
+ROM_DIR="${SHARES[0]:-}"
+SAVE_DIR="${SHARES[1]:-}"
+[ -n "${ROM_DIR}" ] || ROM_DIR="${TRIM_APPDEST}/../share/roms"
+[ -n "${SAVE_DIR}" ] || SAVE_DIR="${TRIM_APPDEST}/../share/saves"
+
+log_msg() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
+
+fail() {
+    log_msg "ERROR: $1"
+    [ -n "${TRIM_TEMP_LOGFILE:-}" ] && echo "$1" > "${TRIM_TEMP_LOGFILE}"
+    return 1
+}
+
+check_process() {
+    local pid=$1
+    [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null
+}
+
+status() {
+    if [ -f "${PID_FILE}" ]; then
+        local pid
+        pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+        if check_process "${pid}"; then
+            return 0
+        fi
+        rm -f "${PID_FILE}"
+    fi
+    return 1
+}
+
+start_process() {
+    if status; then
+        log_msg "already running (pid=$(cat "${PID_FILE}"))"
+        return 0
+    fi
+
+    [ -n "${NODE_BIN}" ] || { fail "未找到 Node.js 运行时（nodejs_v24）"; return 1; }
+    [ -f "${APP_DIR}/server.js" ] || { fail "缺少服务文件：${APP_DIR}/server.js"; return 1; }
+    [ -f "${WWW_DIR}/index.html" ] || { fail "缺少前端文件：${WWW_DIR}/index.html"; return 1; }
+
+    mkdir -p "${DATA_DIR}" "${SAVE_DIR}" "${ROM_DIR}" 2>/dev/null || true
+    if [ ! -d "${ROM_DIR}" ]; then
+        fail "ROM 目录不可用：${ROM_DIR}"
+        return 1
+    fi
+    if [ ! -d "${SAVE_DIR}" ]; then
+        fail "存档目录不可用：${SAVE_DIR}"
+        return 1
+    fi
+
+    rm -f "${SOCKET_PATH}" "${PID_FILE}"
+
+    log_msg "Starting RetroToys ..."
+    log_msg "node=${NODE_BIN} rom=${ROM_DIR} saves=${SAVE_DIR} data=${DATA_DIR}"
+
+    (
+        cd "${APP_DIR}" || exit 1
+        exec env \
+            NODE_ENV=production \
+            SOCKET_PATH="${SOCKET_PATH}" \
+            GATEWAY_PREFIX="${GATEWAY_PREFIX}" \
+            RETRO_ROM_DIRS="${ROM_DIR}" \
+            RETRO_SAVE_DIR="${SAVE_DIR}" \
+            RETRO_DATA_DIR="${DATA_DIR}" \
+            RETRO_WWW_DIR="${WWW_DIR}" \
+            "${NODE_BIN}" "${APP_DIR}/server.js"
+    ) >> "${LOG_FILE}" 2>&1 &
+
+    local pid=$!
+    printf "%s" "${pid}" > "${PID_FILE}"
+
+    # 等待 Socket 就绪，最多 15 秒
+    local count=0
+    while [ "${count}" -lt 15 ]; do
+        if [ -S "${SOCKET_PATH}" ]; then
+            log_msg "started (pid=${pid})"
+            return 0
+        fi
+        if ! check_process "${pid}"; then
+            rm -f "${PID_FILE}"
+            fail "服务启动失败，请查看 ${LOG_FILE}"
+            return 1
+        fi
+        sleep 1
+        count=$((count + 1))
+    done
+
+    fail "服务启动超时（未创建 Socket），请查看 ${LOG_FILE}"
+    kill -TERM "${pid}" 2>/dev/null
+    rm -f "${PID_FILE}"
+    return 1
+}
+
+stop_process() {
+    log_msg "Stopping RetroToys ..."
+    local pid=""
+
+    if [ -r "${PID_FILE}" ]; then
+        pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+    fi
+
+    if check_process "${pid}"; then
+        kill -TERM "${pid}" >> "${LOG_FILE}" 2>&1
+        local count=0
+        while check_process "${pid}" && [ "${count}" -lt 10 ]; do
+            sleep 1
+            count=$((count + 1))
+        done
+        if check_process "${pid}"; then
+            log_msg "force killing pid=${pid}"
+            kill -KILL "${pid}" 2>/dev/null
+        fi
+    fi
+
+    rm -f "${PID_FILE}" "${SOCKET_PATH}"
+    log_msg "stopped"
+    return 0
+}
+
+case "$1" in
+start)
+    start_process
+    ;;
+stop)
+    stop_process
+    ;;
+status)
+    if status; then
+        exit 0
+    fi
+    exit 3
+    ;;
+*)
+    echo "Usage: $0 {start|stop|status}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+    exit 1
+    ;;
+esac

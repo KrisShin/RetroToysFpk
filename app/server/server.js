@@ -1,0 +1,862 @@
+"use strict";
+/**
+ * RetroToys —— 飞牛 fnOS 复古游戏站后端（零依赖，Node >= 18）
+ *
+ * 环境变量：
+ *   PORT              HTTP 端口（无 SOCKET_PATH 时使用）
+ *   SOCKET_PATH       Unix Socket 路径（统一网关，优先）
+ *   GATEWAY_PREFIX    网关前缀，默认 /app/RetroToys
+ *   RETRO_ROM_DIRS    冒号分隔的 ROM 根目录
+ *   RETRO_DATA_DIR    配置/BIOS 根目录（默认 devdata/data）
+ *   RETRO_SAVE_DIR    存档根目录（默认 <DATA_DIR>/saves）
+ *   RETRO_WWW_DIR     静态资源目录（默认 ../www）
+ */
+
+const http = require("node:http");
+const fs = require("node:fs");
+const fsp = require("node:fs/promises");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { detectSystem, listSystems, getSystem, allExtensions } = require("./systems");
+
+const PORT = Number(process.env.PORT || 0);
+const SOCKET_PATH = process.env.SOCKET_PATH || "";
+const GATEWAY_PREFIX = (process.env.GATEWAY_PREFIX || "/app/RetroToys").replace(/\/+$/, "");
+const WWW_DIR = path.resolve(process.env.RETRO_WWW_DIR || path.join(__dirname, "..", "www"));
+const DATA_DIR = path.resolve(process.env.RETRO_DATA_DIR || path.join(__dirname, "..", "..", "devdata", "data"));
+const SAVE_DIR = path.resolve(process.env.RETRO_SAVE_DIR || path.join(DATA_DIR, "saves"));
+const ROM_DIRS = (process.env.RETRO_ROM_DIRS || path.join(__dirname, "..", "..", "devdata", "roms"))
+  .split(":")
+  .map((p) => p.trim())
+  .filter(Boolean)
+  .map((p) => path.resolve(p));
+
+const APP_VERSION = process.env.TRIM_APPVER || "dev";
+
+const ROM_EXT = allExtensions();
+const SKIP_DIR = new Set(["@eadir", "#recycle", ".ds_store", "node_modules", ".git", "@appstore", "@tmp"]);
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".wasm": "application/wasm",
+  ".data": "application/octet-stream",
+  ".zip": "application/zip",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+};
+
+// ---------------------------------------------------------------- 工具
+
+function log(...args) {
+  console.log(new Date().toISOString(), ...args);
+}
+
+function md5(s) {
+  return crypto.createHash("md5").update(s).digest("hex");
+}
+
+function sanitizeId(v) {
+  return String(v || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) || "local";
+}
+
+class AuthError extends Error {}
+
+/** 当前用户：只信任网关注入的 Header；本地开发无网关时才回退到 local */
+function currentUser(req) {
+  const uid = req.headers["x-trim-userid"];
+  const name = req.headers["x-trim-username"];
+  const isAdmin = req.headers["x-trim-isadmin"] === "true";
+  if (uid) return { id: sanitizeId(uid), uid: String(uid), name: name || String(uid), isAdmin, source: "gateway" };
+  // 网关模式下缺少身份 Header，说明请求不是经过飞牛网关的，拒绝而不是降级成本地管理员
+  if (SOCKET_PATH) throw new AuthError("unauthorized");
+  return { id: "local", uid: "local", name: "本机", isAdmin: true, source: "local" };
+}
+
+function requireAdmin(req) {
+  const user = currentUser(req);
+  if (!user.isAdmin) {
+    const err = new Error("admin required");
+    err.status = 403;
+    throw err;
+  }
+  return user;
+}
+
+/**
+ * 规范化并确保路径位于 base 内，返回绝对路径或 null。
+ * 调用方传入的 rel 已经过一次 URL 解码（route 参数或扫描结果），
+ * 这里不再二次解码，避免文件名中的字面 % 被误解码或抛错。
+ */
+function safeJoin(base, rel) {
+  if (typeof rel !== "string" || rel.includes("\0")) return null;
+  const normalized = path.normalize(rel).replace(/^([/\\])+/, "");
+  const abs = path.resolve(base, normalized);
+  const rootWithSep = base.endsWith(path.sep) ? base : base + path.sep;
+  if (abs !== base && !abs.startsWith(rootWithSep)) return null;
+  return abs;
+}
+
+function sendJSON(res, code, obj) {
+  const body = Buffer.from(JSON.stringify(obj));
+  res.writeHead(code, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": body.length,
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+function sendError(res, code, message) {
+  sendJSON(res, code, { error: message });
+}
+
+async function readBody(req, limit) {
+  const max = limit || 64 * 1024 * 1024;
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > max) {
+      const err = new Error("payload too large");
+      err.status = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJSONBody(req, limit) {
+  const buf = await readBody(req, limit || 1024 * 1024);
+  if (!buf.length) return {};
+  try {
+    return JSON.parse(buf.toString("utf8"));
+  } catch {
+    const err = new Error("invalid json");
+    err.status = 400;
+    throw err;
+  }
+}
+
+async function exists(p) {
+  try {
+    await fsp.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------- 库扫描
+
+/** 游戏库：id -> game */
+let library = new Map();
+let libraryScannedAt = 0;
+let scanPromise = null;
+
+function gameIdOf(rootIndex, relPath) {
+  return md5(`${rootIndex}:${relPath}`).slice(0, 12);
+}
+
+async function walk(dir, rootIndex, out, depth) {
+  if (depth > 8) return;
+  let entries;
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true });
+  } catch (e) {
+    return;
+  }
+  for (const ent of entries) {
+    const name = ent.name;
+    if (name.startsWith(".") || SKIP_DIR.has(name.toLowerCase())) continue;
+    const full = path.join(dir, name);
+    if (ent.isDirectory()) {
+      await walk(full, rootIndex, out, depth + 1);
+      continue;
+    }
+    if (!ent.isFile()) continue;
+    const dot = name.lastIndexOf(".");
+    if (dot <= 0) continue;
+    const ext = name.slice(dot + 1).toLowerCase();
+    if (!ROM_EXT.has(ext)) continue;
+    const relPath = path.relative(ROM_DIRS[rootIndex], full).split(path.sep).join("/");
+    const det = detectSystem(relPath);
+    if (!det.system) continue;
+    const id = gameIdOf(rootIndex, relPath);
+    const stat = await fsp.stat(full).catch(() => null);
+    out.set(id, {
+      id,
+      rootIndex,
+      relPath,
+      name: name.slice(0, dot),
+      file: name,
+      ext,
+      system: det.system,
+      core: det.core,
+      size: stat ? stat.size : 0,
+      mtime: stat ? stat.mtimeMs : 0,
+      folder: relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "",
+    });
+  }
+}
+
+async function scanLibrary() {
+  const started = Date.now();
+  const next = new Map();
+  for (let i = 0; i < ROM_DIRS.length; i++) {
+    const root = ROM_DIRS[i];
+    if (!(await exists(root))) {
+      log("rom dir missing:", root);
+      continue;
+    }
+    await walk(root, i, next, 0);
+  }
+  library = next;
+  libraryScannedAt = Date.now();
+  log(`library scanned: ${next.size} games in ${Date.now() - started}ms`);
+  return next.size;
+}
+
+function ensureScan() {
+  if (!scanPromise) {
+    scanPromise = scanLibrary().finally(() => {
+      scanPromise = null;
+    });
+  }
+  return scanPromise;
+}
+
+function publicGame(g) {
+  const sys = getSystem(g.system);
+  return {
+    id: g.id,
+    name: g.name,
+    file: g.file,
+    ext: g.ext,
+    system: g.system,
+    systemLabel: sys ? sys.label : g.system,
+    core: g.core,
+    size: g.size,
+    folder: g.folder,
+  };
+}
+
+// ---------------------------------------------------------------- 用户数据
+
+function userDir(user, kind) {
+  return path.join(DATA_DIR, kind, user.id);
+}
+
+async function ensureDir(p) {
+  await fsp.mkdir(p, { recursive: true });
+  return p;
+}
+
+async function readUserJSON(user, name, fallback) {
+  const file = path.join(userDir(user, "config"), `${name}.json`);
+  try {
+    return JSON.parse(await fsp.readFile(file, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeUserJSON(user, name, data) {
+  const dir = await ensureDir(userDir(user, "config"));
+  const file = path.join(dir, `${name}.json`);
+  // 唯一临时文件：并发写入时不会互相覆盖临时名
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  await fsp.writeFile(tmp, JSON.stringify(data, null, 2));
+  await fsp.rename(tmp, file);
+}
+
+function saveDirOf(user, gameId) {
+  return path.join(SAVE_DIR, user.id, gameId);
+}
+
+const SLOT_RE = /^(auto|quick|[1-9])$/;
+
+async function listSaves(user, gameId) {
+  const dir = saveDirOf(user, gameId);
+  const result = { sram: null, states: [] };
+  let entries = [];
+  try {
+    entries = await fsp.readdir(dir);
+  } catch {
+    return result;
+  }
+  for (const name of entries) {
+    const full = path.join(dir, name);
+    const stat = await fsp.stat(full).catch(() => null);
+    if (!stat || !stat.isFile()) continue;
+    const m = /^(auto|quick|[1-9])\.(state|sram)$/.exec(name);
+    if (!m) continue;
+    const item = { slot: m[1], kind: m[2], size: stat.size, updatedAt: stat.mtimeMs };
+    if (m[2] === "sram") result.sram = item;
+    else result.states.push(item);
+  }
+  result.states.sort((a, b) => b.updatedAt - a.updatedAt);
+  return result;
+}
+
+// ---------------------------------------------------------------- 静态文件
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * 返回 HTML 时在 <head> 后注入 <base href="<网关前缀>/">。
+ * 页面里的资源引用全部是相对路径（css/style.css、js/app.js、play.html?id=…），
+ * 地址栏是否带尾部斜杠、是否被网关/iframe 改写都不应影响它们解析到正确位置。
+ */
+async function sendHtmlWithBase(req, res, abs) {
+  let html;
+  try {
+    html = await fsp.readFile(abs, "utf8");
+  } catch {
+    return sendError(res, 404, "not found");
+  }
+  if (!/<base\s/i.test(html)) {
+    const tag = `<base href="${escapeHtml(GATEWAY_PREFIX + "/")}">`;
+    html = /<head[^>]*>/i.test(html)
+      ? html.replace(/<head[^>]*>/i, (m) => `${m}\n${tag}`)
+      : tag + html;
+  }
+  const body = Buffer.from(html, "utf8");
+  res.writeHead(200, {
+    "Content-Type": MIME[".html"],
+    "Content-Length": body.length,
+    "Cache-Control": "no-cache",
+  });
+  if (req.method === "HEAD") return res.end();
+  return res.end(body);
+}
+
+async function serveStatic(req, res, urlPath) {
+  let rel = urlPath.replace(/^\/+/, "");
+  if (rel === "" || rel.endsWith("/")) rel += "index.html";
+  const abs = safeJoin(WWW_DIR, rel);
+  if (!abs) return sendError(res, 400, "bad path");
+  const stat = await fsp.stat(abs).catch(() => null);
+  // 前端是 index.html / play.html 两个静态页面，不做 SPA 回退：
+  // 未知路径直接 404，避免把不存在或被 URL 归一化后的请求伪装成 200。
+  if (!stat || !stat.isFile()) return sendError(res, 404, "not found");
+  const ext = path.extname(abs).toLowerCase();
+  // HTML 需要动态注入 <base>，其余静态资源继续走 sendFile（支持 Range）
+  if (ext === ".html" || ext === ".htm") return sendHtmlWithBase(req, res, abs);
+  const cache = rel.startsWith("emulatorjs/") ? "public, max-age=604800" : "no-cache";
+  return sendFile(req, res, abs, stat, cache);
+}
+
+async function sendFile(req, res, abs, stat, cacheControl, extraHeaders) {
+  const ext = path.extname(abs).toLowerCase();
+  const type = MIME[ext] || "application/octet-stream";
+  const headers = Object.assign(
+    {
+      "Content-Type": type,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": cacheControl || "no-cache",
+    },
+    extraHeaders || {}
+  );
+
+  const range = req.headers.range;
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (m) {
+      let start = m[1] === "" ? null : Number(m[1]);
+      let end = m[2] === "" ? null : Number(m[2]);
+      if (start === null && end !== null) {
+        start = Math.max(0, stat.size - end);
+        end = stat.size - 1;
+      } else if (start !== null && end === null) {
+        end = stat.size - 1;
+      }
+      if (start === null) start = 0;
+      if (end === null || end >= stat.size) end = stat.size - 1;
+      if (start > end || start >= stat.size) {
+        res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+        return res.end();
+      }
+      headers["Content-Range"] = `bytes ${start}-${end}/${stat.size}`;
+      headers["Content-Length"] = end - start + 1;
+      res.writeHead(206, headers);
+      if (req.method === "HEAD") return res.end();
+      return fs.createReadStream(abs, { start, end }).pipe(res);
+    }
+  }
+
+  headers["Content-Length"] = stat.size;
+  res.writeHead(200, headers);
+  if (req.method === "HEAD") return res.end();
+  return fs.createReadStream(abs).pipe(res);
+}
+
+// ---------------------------------------------------------------- 路由
+
+const routes = [];
+function route(method, pattern, handler) {
+  const keys = [];
+  const regex = new RegExp(
+    "^" +
+      pattern
+        .replace(/\/+$/, "")
+        .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\\\*/g, "*")
+        .replace(/:(\w+)/g, (_, k) => {
+          keys.push(k);
+          return "([^/]+)";
+        })
+        .replace(/\*/g, ".*") +
+      "/?$"
+  );
+  routes.push({ method, regex, keys, handler });
+}
+
+function matchRoute(method, pathname) {
+  for (const r of routes) {
+    if (r.method !== method && !(r.method === "GET" && method === "HEAD")) continue;
+    const m = r.regex.exec(pathname);
+    if (!m) continue;
+    const params = {};
+    r.keys.forEach((k, i) => {
+      // pathname 已经过一次 decodeURI，这里只处理 %2F 等保留字符；
+      // 非法转义（例如文件名里的字面 %）保留原值，交给 safeJoin 判定
+      try {
+        params[k] = decodeURIComponent(m[i + 1]);
+      } catch {
+        params[k] = m[i + 1];
+      }
+    });
+    return { handler: r.handler, params };
+  }
+  return null;
+}
+
+function getGame(id) {
+  return library.get(id) || null;
+}
+
+function romPathOf(game) {
+  const root = ROM_DIRS[game.rootIndex];
+  if (!root) return null;
+  return safeJoin(root, game.relPath);
+}
+
+// --- 基本信息
+route("GET", "/api/me", async (req, res) => {
+  const user = currentUser(req);
+  sendJSON(res, 200, {
+    user: { id: user.id, name: user.name, uid: user.uid, isAdmin: user.isAdmin, source: user.source },
+    version: APP_VERSION,
+    gatewayPrefix: GATEWAY_PREFIX,
+    romDirs: ROM_DIRS.map((p) => path.basename(p)),
+  });
+});
+
+route("GET", "/api/systems", async (req, res) => {
+  sendJSON(res, 200, { systems: listSystems() });
+});
+
+route("GET", "/api/games", async (req, res) => {
+  const url = new URL(req.url, "http://x");
+  const system = url.searchParams.get("system") || "";
+  const q = (url.searchParams.get("q") || "").toLowerCase().trim();
+  const sort = url.searchParams.get("sort") || "name";
+  const onlyFav = url.searchParams.get("favorite") === "1";
+  const user = currentUser(req);
+  const favs = new Set((await readUserJSON(user, "favorites", [])).map((f) => f.id));
+
+  let items = [...library.values()];
+  if (onlyFav) items = items.filter((g) => favs.has(g.id));
+  if (system && system !== "all") items = items.filter((g) => g.system === system);
+  if (q) items = items.filter((g) => g.name.toLowerCase().includes(q) || g.file.toLowerCase().includes(q));
+  if (sort === "recent") items.sort((a, b) => b.mtime - a.mtime);
+  else if (sort === "size") items.sort((a, b) => b.size - a.size);
+  else items.sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"));
+
+  const counts = {};
+  for (const g of library.values()) counts[g.system] = (counts[g.system] || 0) + 1;
+
+  sendJSON(res, 200, {
+    total: items.length,
+    libraryTotal: library.size,
+    favoriteTotal: [...favs].filter((id) => library.has(id)).length,
+    scannedAt: libraryScannedAt,
+    counts,
+    games: items.map((g) => Object.assign(publicGame(g), { favorite: favs.has(g.id) })),
+  });
+});
+
+route("POST", "/api/library/refresh", async (req, res) => {
+  await scanLibrary();
+  sendJSON(res, 200, { ok: true, total: library.size, scannedAt: libraryScannedAt });
+});
+
+route("GET", "/api/games/:id", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const user = currentUser(req);
+  const sys = getSystem(game.system);
+  const saves = await listSaves(user, game.id);
+  sendJSON(res, 200, {
+    game: publicGame(game),
+    system: sys,
+    saves,
+  });
+});
+
+route("GET", "/api/games/:id/rom", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const abs = romPathOf(game);
+  if (!abs) return sendError(res, 400, "bad rom path");
+  const stat = await fsp.stat(abs).catch(() => null);
+  if (!stat || !stat.isFile()) return sendError(res, 404, "rom file missing");
+  const filename = encodeURIComponent(game.file);
+  return sendFile(req, res, abs, stat, "private, max-age=60", {
+    "Content-Disposition": `inline; filename*=UTF-8''${filename}`,
+  });
+});
+
+// --- 存档
+route("GET", "/api/games/:id/saves", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  sendJSON(res, 200, await listSaves(currentUser(req), game.id));
+});
+
+function saveFile(user, gameId, slot, kind) {
+  if (!SLOT_RE.test(slot)) return null;
+  return path.join(saveDirOf(user, gameId), `${slot}.${kind}`);
+}
+
+route("GET", "/api/games/:id/save/:slot", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const file = saveFile(currentUser(req), game.id, params.slot, "sram");
+  if (!file) return sendError(res, 400, "bad slot");
+  const stat = await fsp.stat(file).catch(() => null);
+  if (!stat) return sendError(res, 404, "no save");
+  return sendFile(req, res, file, stat, "no-store", { "Content-Type": "application/octet-stream" });
+});
+
+route("POST", "/api/games/:id/save/:slot", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const user = currentUser(req);
+  const file = saveFile(user, game.id, params.slot, "sram");
+  if (!file) return sendError(res, 400, "bad slot");
+  const body = await readBody(req, 16 * 1024 * 1024);
+  await ensureDir(path.dirname(file));
+  await fsp.writeFile(file, body);
+  sendJSON(res, 200, { ok: true, size: body.length, updatedAt: Date.now() });
+});
+
+route("GET", "/api/games/:id/state/:slot", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const file = saveFile(currentUser(req), game.id, params.slot, "state");
+  if (!file) return sendError(res, 400, "bad slot");
+  const stat = await fsp.stat(file).catch(() => null);
+  if (!stat) return sendError(res, 404, "no state");
+  return sendFile(req, res, file, stat, "no-store", { "Content-Type": "application/octet-stream" });
+});
+
+route("POST", "/api/games/:id/state/:slot", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const user = currentUser(req);
+  const file = saveFile(user, game.id, params.slot, "state");
+  if (!file) return sendError(res, 400, "bad slot");
+  const body = await readBody(req, 64 * 1024 * 1024);
+  await ensureDir(path.dirname(file));
+  await fsp.writeFile(file, body);
+  sendJSON(res, 200, { ok: true, size: body.length, updatedAt: Date.now() });
+});
+
+route("DELETE", "/api/games/:id/save/:slot", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const user = currentUser(req);
+  let removed = 0;
+  for (const kind of ["sram", "state"]) {
+    const file = saveFile(user, game.id, params.slot, kind);
+    if (!file) continue;
+    if (await exists(file)) {
+      await fsp.rm(file, { force: true });
+      removed++;
+    }
+  }
+  sendJSON(res, 200, { ok: true, removed });
+});
+
+// --- 收藏
+route("GET", "/api/favorites", async (req, res) => {
+  const user = currentUser(req);
+  const favs = await readUserJSON(user, "favorites", []);
+  sendJSON(res, 200, {
+    favorites: favs.filter((f) => library.has(f.id)),
+  });
+});
+
+route("POST", "/api/favorites", async (req, res) => {
+  const user = currentUser(req);
+  const body = await readJSONBody(req);
+  const game = getGame(String(body.id || ""));
+  if (!game) return sendError(res, 404, "game not found");
+  let favs = await readUserJSON(user, "favorites", []);
+  const exists2 = favs.some((f) => f.id === game.id);
+  if (body.favorite === false) favs = favs.filter((f) => f.id !== game.id);
+  else if (!exists2) favs.push({ id: game.id, addedAt: Date.now() });
+  await writeUserJSON(user, "favorites", favs);
+  sendJSON(res, 200, { ok: true, favorite: body.favorite !== false });
+});
+
+// --- 设置
+const SETTINGS_DEFAULTS = {
+  theme: "dark",
+  autoSaveInterval: 60,
+  confirmExit: true,
+  defaultCore: {},
+  showHiddenSystems: false,
+  gamepadEnabled: true,
+};
+
+const SETTINGS_THEMES = new Set(["dark", "light", "auto"]);
+
+/** 只接受已知字段和合法类型，避免把客户端 JSON 原样写盘 */
+function sanitizeSettings(input, base) {
+  const next = Object.assign({}, base);
+  if (!input || typeof input !== "object" || Array.isArray(input)) return next;
+
+  if (SETTINGS_THEMES.has(input.theme)) next.theme = input.theme;
+  if (Number.isFinite(input.autoSaveInterval)) {
+    next.autoSaveInterval = Math.min(600, Math.max(0, Math.round(input.autoSaveInterval)));
+  }
+  for (const key of ["confirmExit", "showHiddenSystems", "gamepadEnabled"]) {
+    if (typeof input[key] === "boolean") next[key] = input[key];
+  }
+  if (input.defaultCore && typeof input.defaultCore === "object" && !Array.isArray(input.defaultCore)) {
+    const cores = {};
+    for (const [system, core] of Object.entries(input.defaultCore)) {
+      const sys = getSystem(system);
+      // 只允许该机型声明过的核心，避免把任意字符串写盘并带到播放页
+      if (sys && typeof core === "string" && sys.cores.includes(core)) cores[system] = core;
+    }
+    next.defaultCore = cores;
+  }
+  return next;
+}
+
+route("GET", "/api/settings", async (req, res) => {
+  const user = currentUser(req);
+  const saved = sanitizeSettings(await readUserJSON(user, "settings", {}), SETTINGS_DEFAULTS);
+  sendJSON(res, 200, saved);
+});
+
+route("POST", "/api/settings", async (req, res) => {
+  const user = currentUser(req);
+  const body = await readJSONBody(req);
+  const saved = sanitizeSettings(await readUserJSON(user, "settings", {}), SETTINGS_DEFAULTS);
+  const next = sanitizeSettings(Object.assign({}, saved, body), saved);
+  await writeUserJSON(user, "settings", next);
+  sendJSON(res, 200, next);
+});
+
+// --- BIOS
+function biosDirOf(system) {
+  const sys = getSystem(system);
+  if (!sys) return null;
+  return path.join(DATA_DIR, "bios", sys.key);
+}
+
+route("GET", "/api/bios", async (req, res) => {
+  const out = {};
+  for (const sys of listSystems()) {
+    if (!sys.bios) continue;
+    const dir = biosDirOf(sys.key);
+    let files = [];
+    try {
+      files = (await fsp.readdir(dir)).filter((f) => !f.startsWith("."));
+    } catch {
+      files = [];
+    }
+    out[sys.key] = { required: true, files };
+  }
+  sendJSON(res, 200, { bios: out });
+});
+
+route("GET", "/api/bios/:system/:file", async (req, res, params) => {
+  const dir = biosDirOf(params.system);
+  if (!dir) return sendError(res, 404, "unknown system");
+  const abs = safeJoin(dir, params.file);
+  if (!abs) return sendError(res, 400, "bad path");
+  const stat = await fsp.stat(abs).catch(() => null);
+  if (!stat || !stat.isFile()) return sendError(res, 404, "bios missing");
+  return sendFile(req, res, abs, stat, "private, max-age=3600");
+});
+
+route("GET", "/api/bios/:system", async (req, res, params) => {
+  const dir = biosDirOf(params.system);
+  if (!dir) return sendError(res, 404, "unknown system");
+  let files = [];
+  try {
+    files = (await fsp.readdir(dir)).filter((f) => !f.startsWith("."));
+  } catch {
+    files = [];
+  }
+  sendJSON(res, 200, { system: params.system, files });
+});
+
+route("POST", "/api/bios/:system/:file", async (req, res, params) => {
+  requireAdmin(req);
+  const dir = biosDirOf(params.system);
+  if (!dir) return sendError(res, 404, "unknown system");
+  const abs = safeJoin(dir, params.file);
+  if (!abs) return sendError(res, 400, "bad path");
+  const body = await readBody(req, 64 * 1024 * 1024);
+  await ensureDir(dir);
+  await fsp.writeFile(abs, body);
+  sendJSON(res, 200, { ok: true, size: body.length });
+});
+
+// --- 封面：只读取 ROM 同目录或 boxart/ 子目录里的本地图片，不访问外部网络
+route("GET", "/api/boxart/:id", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const romAbs = romPathOf(game);
+  if (!romAbs) return sendError(res, 404, "no boxart");
+
+  const dir = path.dirname(romAbs);
+  const base = path.basename(romAbs, path.extname(romAbs));
+  const candidates = [];
+  for (const ext of ["png", "jpg", "jpeg", "webp"]) {
+    candidates.push(path.join(dir, `${base}.${ext}`));
+    candidates.push(path.join(dir, "boxart", `${base}.${ext}`));
+    candidates.push(path.join(dir, "media", "boxart", `${base}.${ext}`));
+  }
+
+  for (const abs of candidates) {
+    const stat = await fsp.stat(abs).catch(() => null);
+    if (stat && stat.isFile()) {
+      return sendFile(req, res, abs, stat, "public, max-age=86400");
+    }
+  }
+  return sendError(res, 404, "no boxart");
+});
+
+// ---------------------------------------------------------------- 服务
+
+async function handle(req, res) {
+  const rawUrl = req.url || "/";
+  let pathname;
+  try {
+    pathname = decodeURI(new URL(rawUrl, "http://localhost").pathname);
+  } catch {
+    return sendError(res, 400, "bad url");
+  }
+
+  // 网关入口通常配置为 /app/RetroToys（无尾部斜杠）。页面内使用相对路径
+  // （css/style.css、js/app.js），若浏览器地址栏没有尾部斜杠，相对路径会被
+  // 解析到 /app/css/...，导致样式与脚本全部 404。这里统一重定向到带斜杠的地址。
+  if (GATEWAY_PREFIX && pathname === GATEWAY_PREFIX) {
+    const qs = rawUrl.includes("?") ? rawUrl.slice(rawUrl.indexOf("?")) : "";
+    res.writeHead(302, {
+      Location: `${GATEWAY_PREFIX}/${qs}`,
+      "Cache-Control": "no-store",
+      "Content-Length": 0,
+    });
+    return res.end();
+  }
+
+  if (GATEWAY_PREFIX && pathname.startsWith(GATEWAY_PREFIX + "/")) {
+    pathname = pathname.slice(GATEWAY_PREFIX.length) || "/";
+  }
+  if (pathname.length > 1) pathname = pathname.replace(/\/+$/, "") || "/";
+
+  if (pathname.startsWith("/api/")) {
+    // 网关模式下，所有 API 请求都必须带网关身份 Header
+    if (SOCKET_PATH && !req.headers["x-trim-userid"]) {
+      return sendError(res, 401, "unauthorized");
+    }
+    const match = matchRoute(req.method, pathname);
+    if (!match) return sendError(res, 404, "no such api");
+    try {
+      return await match.handler(req, res, match.params);
+    } catch (e) {
+      if (e instanceof AuthError) return sendError(res, 401, "unauthorized");
+      if (e && e.status) return sendError(res, e.status, e.message);
+      log("api error", pathname, e && e.message);
+      if (!res.headersSent) return sendError(res, 500, "internal error");
+      return res.end();
+    }
+  }
+
+  if (req.method !== "GET" && req.method !== "HEAD") return sendError(res, 405, "method not allowed");
+  return serveStatic(req, res, pathname);
+}
+
+function start() {
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      log("fatal handler", e);
+      if (!res.headersSent) sendError(res, 500, "internal error");
+      else res.end();
+    });
+  });
+  server.on("clientError", (err, socket) => {
+    if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+  });
+
+  const listen = (target) =>
+    new Promise((resolve, reject) => {
+      server.listen(target, () => resolve());
+      server.once("error", reject);
+    });
+
+  (async () => {
+    await ensureDir(DATA_DIR);
+    await ensureScan();
+    if (SOCKET_PATH) {
+      await fsp.rm(SOCKET_PATH, { force: true });
+      await ensureDir(path.dirname(SOCKET_PATH));
+      await listen(SOCKET_PATH);
+      log(`listening on unix socket ${SOCKET_PATH} (prefix ${GATEWAY_PREFIX})`);
+      if (PORT) {
+        await listen(PORT).catch((e) => log("port listen failed", e.message));
+        log(`listening on port ${PORT}`);
+      }
+    } else {
+      await listen(PORT || 3000);
+      log(`listening on port ${PORT || 3000}`);
+    }
+    log(`www=${WWW_DIR} data=${DATA_DIR} saves=${SAVE_DIR} roms=${ROM_DIRS.join(",")}`);
+  })().catch((e) => {
+    log("startup failed", e);
+    process.exit(1);
+  });
+
+  const shutdown = () => {
+    log("shutting down");
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+}
+
+start();

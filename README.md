@@ -1,34 +1,104 @@
-# RetroToys · 飞牛复古模拟器应用
+# RetroToys · 飞牛复古游戏站
 
-把开源复古游戏模拟器做成飞牛（fnOS）原生应用：**ROM 放 NAS，浏览器 / 飞牛桌面 / 手机 App 打开即玩，存档跟着账号走。**
+把开源复古模拟器做成飞牛（fnOS）原生应用：**ROM 放 NAS，浏览器 / 飞牛桌面 / 手机 App 打开即玩，存档跟着账号走。**
 
 - 应用名：`RetroToys`
 - 仓库：<https://github.com/KrisShin/RetroToysFpk>
-- 模拟器内核：[EmulatorJS](https://github.com/EmulatorJS/EmulatorJS)（GPLv3）完全离线内置
-- 接入方式：飞牛统一网关（`/app/RetroToys`），`run-as=package`，非 root
+- 模拟器内核：[EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) 4.2.3（GPLv3），完全离线内置
+- 接入方式：飞牛统一网关 `/app/RetroToys`，Unix Socket `${TRIM_APPDEST}/app.sock`
+- 运行权限：`run-as=package`，全程非 root
+- 后端：Node.js（`nodejs_v24`），零 npm 依赖
 
-## 文档
+## 当前状态
 
-全部文档在 [`docs/`](docs/) 目录。当前处于**方案阶段**，未开始编码。
-
-| 文档 | 内容 |
+| 项 | 状态 |
 |---|---|
-| [01-framework.md](docs/01-framework.md) | 方案框架：定位、机型矩阵、原生 vs Docker、架构、飞牛集成点、数据模型、里程碑、风险、未决问题 |
+| 功能开发 | ✅ 1.0.0 功能完成（24 种机型、游戏库、存档、BIOS） |
+| 本地打包 | ✅ `fnpack build --nosign` 通过 |
+| 本地安装验证 | ✅ 生命周期脚本 / 网关 Socket / 用户身份校验已模拟验证 |
+| 开发者证书与签名 | ✅ 证书已导入，`tools/package.sh` 默认构建签名包 |
+| 商店文案与审核说明 | 🟡 已起草（[docs/02-store-listing.md](docs/02-store-listing.md)），截图待补 |
 
-## 支持范围
+## 支持机型（24 种，仅轻量档）
 
-| 档位 | 机型 | 状态 |
-|---|---|---|
-| 轻量 | NES / SNES / GB / GBC / GBA / MD / SMS / GG / PCE / 街机 / Atari / Lynx / WS / NGP / Coleco / VB / C64 / ZX / CPC / Amiga | 计划首发 |
-| 中量 | PS1 / N64 / NDS / 3DO / Jaguar / Saturn | 计划首发（建议中高配客户端） |
-| 重量 | 3DS / GameCube / Wii / PS2 / PSP | **不支持**（浏览器端无可行方案） |
+| 平台 | 核心 |
+|---|---|
+| FC / NES（含 FDS） | fceumm、nestopia |
+| SFC / SNES | snes9x |
+| Game Boy / Game Boy Color | gambatte、mgba |
+| Game Boy Advance | mgba |
+| MD / Genesis、32X、Master System、Game Gear、Mega CD | genesis_plus_gx、picodrive、smsplus |
+| 街机（CPS1 / CPS2 / FBNeo） | fbneo、fbalpha2012_cps1、fbalpha2012_cps2 |
+| PC Engine | mednafen_pce |
+| Neo Geo Pocket / WonderSwan | mednafen_ngp、mednafen_wswan |
+| Atari 2600 / 7800 / 5200 / Lynx | stella2014、prosystem、a5200、handy |
+| Virtual Boy / ColecoVision | beetle_vb、gearcoleco |
+| Amiga / C64 / CPC / ZX Spectrum | puae、vice_x64、cap32、crocods、fuse |
 
-## 不做什么
+**不支持**：PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型。这些平台要么超出浏览器端稳定模拟范围，要么对客户端性能要求过高，本版本不声明支持。
 
-- 不内置、不提供任何 ROM 与 BIOS
-- 不做 ROM 下载站、不做破解相关功能
-- 不以 root 运行任何常驻服务
+## 使用
+
+1. 安装 `RetroToys.fpk` 后，在文件管理器中找到共享目录 `RetroToys/roms`，把 ROM 按机型放进子目录（如 `nes/`、`gba/`、`arcade/`）。
+2. 打开飞牛桌面上的 **RetroToys** 图标，点击右上角「扫描」。
+3. 选择游戏即可游玩。存档写入共享目录 `RetroToys/saves/{用户ID}/`，不同飞牛账号互相隔离。
+
+需要 BIOS 的机型（GBA、Mega CD、街机、Lynx、ColecoVision、Amiga），由管理员在应用内上传到 `${TRIM_PKGVAR}/bios/<system>/`。**应用不内置、不下载任何 ROM 或 BIOS。**
+
+## 构建
+
+> **`app/www/emulatorjs/` 不入库**（约 71 MB、25 个 wasm 核心）。`git clone` 后必须先执行第 1 步，
+> 否则打包出的应用没有模拟器内核。运行时也可用环境变量指定：`EJS_SRC=/path/to/emulatorjs/data tools/build-www.sh`。
+
+```bash
+# 1. 组装完全离线的 EmulatorJS 运行时（需要 EmulatorJS 4.2.3 源码）
+#    下载：https://github.com/EmulatorJS/EmulatorJS/releases
+tools/build-www.sh /path/to/emulatorjs/data
+
+# 2. 干净打包（本地调试，无签名）
+tools/package.sh --nosign
+
+# 正式签名包（自动使用 .secrets/developer.key 与 developer.crt）
+tools/package.sh
+```
+
+> 证书文件不入库；`.secrets/` 与 `.fnpack-config/` 均已加入 `.gitignore`。签名包可以直接上传应用中心。
+
+`tools/package.sh` 只会把 `manifest`、`ICON*.PNG`、`app/`、`cmd/`、`config/`、`wizard/` 复制到临时目录后打包，避免 `devdata/` 中的测试 ROM、`ref/`、`.tools/` 等本地内容进入 fpk。
+
+## 目录结构
+
+```text
+manifest                 应用元数据（网关模式、依赖 nodejs_v24）
+ICON.PNG / ICON_256.PNG  应用图标
+app/
+  server/                Node 后端（server.js、systems.js）
+  ui/config              桌面入口（统一网关 iframe）
+  ui/images/             入口图标
+  www/                   前端
+  www/emulatorjs/        离线 EmulatorJS 运行时（不入库，由 build-www.sh 生成）
+cmd/main                 start / stop / status 生命周期脚本
+config/privilege         run-as=package
+config/resource          RetroToys/roms、RetroToys/saves 共享目录
+devdata/                 本地测试数据（已忽略，不随包分发）
+docs/                    方案与实施文档
+tools/build-www.sh       组装离线运行时
+tools/package.sh         干净打包（临时目录 staging）
+```
+
+## 数据与安全
+
+- **身份**：只信任网关注入的 `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin`。网关模式下缺失身份 Header 的 `/api/*` 请求直接返回 401。
+- **隔离**：存档路径为 `saves/{uid}/{gameId}/`，普通用户无法读取他人存档。
+- **管理操作**：BIOS 上传仅管理员可用（403 拒绝普通用户）。
+- **路径安全**：ROM、存档、BIOS 的读取均经过路径规范化与根目录校验，拒绝目录穿越。
+- **离线**：封面只读取 ROM 同目录或 `boxart/` 下的本地图片；运行时不请求外部网络，无遥测。
+- **输入校验**：用户设置按白名单字段写入，数值与枚举均做范围校验。
 
 ## 许可
 
-本项目代码待定；内置的 EmulatorJS 及其 core 为 GPLv3，分发时须遵守其条款。
+本项目以 **GNU General Public License v3.0** 发布，见 [LICENSE](LICENSE)。
+
+内置的 EmulatorJS 及其 libretro 核心遵循各自的开源许可（主要为 GPLv3），许可证全文随包位于 `app/www/emulatorjs/LICENSE`。分发本应用即表示同时遵守这些许可条款；如需修改并再分发，请保留相应源代码与许可声明。
+
+本项目不包含任何 ROM、BIOS 或游戏封面素材。

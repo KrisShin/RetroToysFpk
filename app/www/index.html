@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>RetroToys · 复古游戏站</title>
+<link rel="icon" href="favicon.png" type="image/png" />
+<link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" class="brand-icon" aria-hidden="true">
+      <path d="M7 9h10a5 5 0 0 1 0 10h-1.2l-1.4-2H9.6l-1.4 2H7a5 5 0 0 1 0-10z" fill="currentColor" opacity=".18"/>
+      <path d="M7 9h10a5 5 0 0 1 0 10h-1.2l-1.4-2H9.6l-1.4 2H7A5 5 0 0 1 7 9z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M8.5 12v3M7 13.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      <circle cx="15.5" cy="12.5" r="1.1" fill="currentColor"/>
+      <circle cx="17.5" cy="14.5" r="1.1" fill="currentColor"/>
+    </svg>
+    <div class="brand-text">
+      <h1>RetroToys</h1>
+      <span id="subtitle">正在加载游戏库…</span>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <div class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 16l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <input id="search" type="search" placeholder="搜索游戏…" autocomplete="off" />
+    </div>
+    <select id="sort" title="排序">
+      <option value="name">按名称</option>
+      <option value="recent">按修改时间</option>
+      <option value="size">按体积</option>
+    </select>
+    <button id="refresh" class="btn ghost" title="重新扫描 ROM 目录">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>扫描</span>
+    </button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <nav id="systems" class="systems"></nav>
+    <div class="sidebar-foot">
+      <div id="userbox" class="userbox"></div>
+      <div class="tips">
+        把 ROM 放进 <code>RetroToys/roms</code> 目录，按机型分子目录即可自动识别。
+      </div>
+    </div>
+  </aside>
+
+  <section class="content">
+    <div id="empty" class="empty" hidden>
+      <h2>还没有识别到游戏</h2>
+      <p>把 ROM 文件放进共享目录 <code>RetroToys/roms</code>（可在文件管理器中看到），再点右上角「扫描」。</p>
+      <p class="hint">支持 FC / SFC / GB / GBA / MD / 街机 / PCE / Amiga 等 24 种机型。</p>
+    </div>
+    <div id="grid" class="grid"></div>
+    <div id="loading" class="loading">加载中…</div>
+  </section>
+</main>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="js/app.js"></script>
+</body>
+</html>

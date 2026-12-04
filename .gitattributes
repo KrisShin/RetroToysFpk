@@ -1,0 +1,18 @@
+# 统一换行符与二进制标记，避免跨平台 checkout 破坏 fpk 内容
+* text=auto eol=lf
+
+# 生命周期脚本必须保留可执行位与 LF（fnOS 直接执行）
+cmd/* text eol=lf
+tools/*.sh text eol=lf
+
+# 图标与设计稿按二进制处理，不做文本 diff
+*.png binary
+*.jpg binary
+*.ico binary
+
+# EmulatorJS 运行时：wasm / 数据文件是二进制，git 不要尝试 diff
+*.wasm binary
+*.data binary
+*.zip binary
+*.7z binary
+*.tgz binary

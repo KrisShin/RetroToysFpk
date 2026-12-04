@@ -1,0 +1,22 @@
+appname               = RetroToys
+version               = 1.0.0
+display_name          = RetroToys
+desc                  = 在飞牛 NAS 上用浏览器玩复古游戏：ROM 放在共享目录，存档按用户保存到 NAS。支持 24 种轻量机型，不内置 ROM 与 BIOS。
+platform              = all
+source                = thirdparty
+
+maintainer            = KrisShin
+maintainer_url        = https://github.com/KrisShin
+distributor           = KrisShin
+distributor_url       = https://github.com/KrisShin/RetroToysFpk
+
+os_min_version        = 1.2.1200
+install_dep_apps      = nodejs_v24
+ctl_stop              = true
+
+desktop_uidir         = ui
+desktop_applaunchname = RetroToys.Application
+
+disable_authorization_path = true
+
+changelog             = 首个版本：支持 24 种轻量机型；自动扫描 ROM 共享目录；存档按用户隔离保存在 NAS。

@@ -1,0 +1,124 @@
+/* 播放页样式 */
+.play-body {
+  height: 100vh;
+  overflow: hidden;
+}
+
+.play-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas:
+    "head head"
+    "stage side";
+  height: 100vh;
+  gap: 0;
+}
+
+.play-head {
+  grid-area: head;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-soft);
+  min-width: 0;
+}
+
+.play-title { min-width: 0; }
+.play-title h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.play-title span { font-size: 11.5px; color: var(--text-dim); }
+
+.play-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.play-actions select { height: 34px; }
+
+.play-stage {
+  grid-area: stage;
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: #000;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.emu-host {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+.emu-host canvas { max-width: 100%; max-height: 100%; image-rendering: pixelated; }
+
+.stage-msg {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 10px 16px;
+  background: rgba(180, 40, 20, .92);
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.play-side {
+  grid-area: side;
+  border-left: 1px solid var(--line);
+  background: var(--bg-soft);
+  padding: 14px;
+  overflow: auto;
+}
+.play-side h3 {
+  margin: 4px 0 10px;
+  font-size: 12px;
+  letter-spacing: .08em;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.saves { display: flex; flex-direction: column; gap: 8px; }
+.save-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-card);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+.save-row .slot { font-weight: 600; }
+.save-row .time { margin-left: auto; color: var(--text-dim); font-size: 11px; }
+.save-row button {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+.save-row button:hover { color: var(--accent); }
+
+.help {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11.5px;
+  line-height: 1.8;
+  color: var(--text-dim);
+}
+
+@media (max-width: 900px) {
+  .play-shell {
+    grid-template-columns: 1fr;
+    grid-template-areas: "head" "stage";
+  }
+  .play-side { display: none; }
+  .play-actions select { display: none; }
+}

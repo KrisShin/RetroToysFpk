@@ -1,26 +1,43 @@
-# 依赖与构建产物
-node_modules/
-dist/
-build/
+# ============================================================
+# RetroToys .gitignore
+# 原则：仓库只收「源码 + 文档 + 设计源文件」，
+#       构建产物、第三方运行时、本地凭据、调试草稿一律不入库。
+# ============================================================
+
+# ---------- 构建产物 ----------
 *.fpk
 *.7z
+*.tgz
+*.tar.gz
+dist/
+build/
+node_modules/
 
-# 工作区（本地调研/实现草稿，不入库）
+# ---------- 第三方运行时（由 tools/build-www.sh 从 EmulatorJS 源码生成） ----------
+# 约 71 MB，含 25 个 wasm 核心，全部可由 tools/build-www.sh 重新生成，故不入库。
+# clone 后首次打包前必须先执行：tools/build-www.sh /path/to/EmulatorJS/data
+# 如需把运行时一并入库（便于 clone 后直接打包），删除下面这一行即可。
+app/www/emulatorjs/
+
+# ---------- 本地工作区（调研/草稿/测试数据） ----------
 work/
 ref/
 devdata/
+.tmpcheck*/
+tmp/
 
-# 本地工具与凭据（绝不入库）
+# ---------- 本地工具与凭据（绝不入库） ----------
 .tools/
 .secrets/
-.claude-home/
-.claude-env.sh
 .fnpack-config/
 .fnpack-home/
 .npmcache/
+.claude-home/
+.claude-env.sh
+.claude.json
 claude
 
-# 系统与编辑器
+# ---------- 系统与编辑器 ----------
 .DS_Store
 Thumbs.db
 *.swp
@@ -28,6 +45,5 @@ Thumbs.db
 .idea/
 .vscode/
 
-# 日志与临时文件
+# ---------- 日志与临时文件 ----------
 *.log
-tmp/

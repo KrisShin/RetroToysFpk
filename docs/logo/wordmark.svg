@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="256" viewBox="0 0 960 256" role="img" aria-label="RetroToys 横版字标">
+  <defs>
+    <linearGradient id="bg" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#1d2536"/>
+      <stop offset="0.55" stop-color="#131926"/>
+      <stop offset="1" stop-color="#090c12"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.14" cy="0.3" r="0.5">
+      <stop offset="0" stop-color="#ff5d3b" stop-opacity="0.22"/>
+      <stop offset="0.65" stop-color="#ff5d3b" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#ff5d3b" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="tile" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#1d2536"/>
+      <stop offset="0.55" stop-color="#131926"/>
+      <stop offset="1" stop-color="#090c12"/>
+    </linearGradient>
+    <radialGradient id="tileGlow" cx="0.5" cy="0.3" r="0.55">
+      <stop offset="0" stop-color="#ff5d3b" stop-opacity="0.26"/>
+      <stop offset="0.65" stop-color="#ff5d3b" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#ff5d3b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="body" x1="0.1" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#ff9678"/>
+      <stop offset="0.35" stop-color="#ff5d3b"/>
+      <stop offset="1" stop-color="#d63a1b"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.45" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0" stop-color="#06090e"/>
+      <stop offset="1" stop-color="#1b2534"/>
+    </linearGradient>
+
+    <!-- 方案 B 掌机图标（与 ICON_256.PNG 同一几何） -->
+    <g id="mark">
+      <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#tile)"/>
+      <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#tileGlow)"/>
+
+      <rect x="64" y="45" width="128" height="180" rx="30" fill="#000" opacity="0.38"/>
+      <rect x="64" y="38" width="128" height="180" rx="30" fill="url(#body)"/>
+      <rect x="64" y="38" width="128" height="180" rx="30" fill="url(#sheen)"/>
+      <rect x="64" y="38" width="128" height="180" rx="30" fill="none"
+            stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
+
+      <rect x="80" y="54" width="96" height="76" rx="13" fill="#0b0f17" opacity="0.55"/>
+      <rect x="84" y="58" width="88" height="68" rx="9" fill="url(#screen)"/>
+      <rect x="84" y="58" width="88" height="68" rx="9" fill="none"
+            stroke="#000000" stroke-opacity="0.45" stroke-width="2"/>
+
+      <path d="M112 72 L112 112 L146 92 Z" fill="#35d6a4" stroke="#35d6a4"
+            stroke-width="6" stroke-linejoin="round"/>
+
+      <rect x="84" y="158" width="36" height="12" rx="4" fill="#0b0e15" opacity="0.55"/>
+      <rect x="96" y="146" width="12" height="36" rx="4" fill="#0b0e15" opacity="0.55"/>
+
+      <circle cx="152" cy="158" r="9" fill="#35d6a4"/>
+      <circle cx="170" cy="176" r="9" fill="#0b0e15" opacity="0.55"/>
+
+      <circle cx="148" cy="200" r="2.5" fill="#0b0e15" opacity="0.28"/>
+      <circle cx="158" cy="200" r="2.5" fill="#0b0e15" opacity="0.28"/>
+      <circle cx="168" cy="200" r="2.5" fill="#0b0e15" opacity="0.28"/>
+    </g>
+  </defs>
+
+  <rect width="960" height="256" fill="url(#bg)"/>
+  <rect width="960" height="256" fill="url(#glow)"/>
+
+  <g transform="translate(40,8) scale(0.9375)">
+    <use href="#mark"/>
+  </g>
+
+  <g font-family="DejaVu Sans, Noto Sans, sans-serif" font-weight="bold" letter-spacing="-3">
+    <text x="330" y="140" font-size="96" fill="#e8edf7">Retro<tspan fill="#ff5d3b">Toys</tspan></text>
+  </g>
+  <g font-family="Noto Sans CJK SC, DejaVu Sans, sans-serif" font-weight="normal" letter-spacing="6">
+    <text x="334" y="192" font-size="30" fill="#8b97ad">飞牛复古游戏站</text>
+  </g>
+</svg>
