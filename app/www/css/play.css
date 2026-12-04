@@ -40,11 +40,13 @@
 .play-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .play-actions select { height: 34px; }
 
+/* 舞台铺满可用区域并居中宿主；宿主仍铺满舞台，虚拟手柄才会贴住屏幕底部 */
 .play-stage {
   grid-area: stage;
   position: relative;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: #000;
   min-height: 0;
   overflow: hidden;
@@ -53,6 +55,7 @@
 .emu-host {
   width: 100%;
   height: 100%;
+  flex: 0 0 auto;
   display: block;          /* 关键：不能是 grid，grid 会按内容撑高 */
   position: relative;
   overflow: hidden;
@@ -64,12 +67,54 @@
   overflow: hidden;
 }
 
+/*
+ * canvas 的像素缓冲会跟随它的 CSS 尺寸，所以这里不能让它铺满宿主，
+ * 否则核心会在缓冲内部按原始宽高比做 letterbox，白白浪费大量黑边。
+ * 真正的显示尺寸由 play.js 的 fitCanvas() 按核心宽高比算好后写成内联 px，
+ * 这里只负责把它绝对居中。
+ */
 .emu-host .ejs_canvas {
   position: absolute;
-  inset: 0;
-  width: 100% !important;
-  height: 100% !important;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
   image-rendering: pixelated;
+}
+
+/* EmulatorJS 自带的「开始游戏」按钮：在画面中央，桌面和手机都清晰可见 */
+.emu-host .ejs_start_button {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  bottom: auto !important;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  font-size: 17px;
+  padding: 0 32px;
+  letter-spacing: .04em;
+  touch-action: manipulation;
+}
+
+/* 未点击启动前的说明（启动后由 play.js 移除） */
+.start-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 5;
+  max-width: calc(100% - 24px);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .55);
+  color: rgba(255, 255, 255, .72);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: none;
 }
 
 .stage-msg {
@@ -135,4 +180,21 @@
   }
   .play-side { display: none; }
   .play-actions select { display: none; }
+}
+
+/* 手机横屏（如 844×390）：顶栏压缩，把高度尽量留给画面 */
+@media (max-width: 900px) and (orientation: landscape) {
+  .play-head {
+    padding: 4px 10px;
+    gap: 8px;
+  }
+  .play-title h1 { font-size: 13px; }
+  .play-title span { display: none; }
+  .play-actions { gap: 6px; }
+  .play-actions .btn {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+  .start-hint { bottom: 10px; }
 }

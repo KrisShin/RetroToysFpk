@@ -219,9 +219,127 @@ window.EJS_onLoadSave = async function () {
   }
 };
 
+// ---------------------------------------------------------------- 音频解锁
+
+/**
+ * 手机浏览器 / WebView 的自动播放策略：没有用户手势时 AudioContext 会处于
+ * suspended，而 EmulatorJS 的主循环依赖音频时钟，表现就是「卡在第一帧、没声音」。
+ * 因此播放页不再自动启动（EJS_startOnLoaded = false），由用户点击「开始游戏」
+ * 产生手势后再启动；下面再做一个兜底，处理「已点击但音频仍被挂起」的 WebView。
+ */
+function getAudioCtx() {
+  try {
+    return window.EJS_emulator?.Module?.AL?.currentCtx?.audioCtx || null;
+  } catch {
+    return null;
+  }
+}
+
+/** 尝试恢复音频上下文，返回是否发起了 resume。 */
+function resumeAudio() {
+  const ctx = getAudioCtx();
+  if (!ctx || ctx.state === "running") return false;
+  try {
+    const p = ctx.resume();
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch {}
+  return true;
+}
+
+/** 在游戏画面上挂手势监听，直到音频真正 running 后自行摘除。 */
+function armAudioUnlock() {
+  const host = $("#game");
+  if (!host || host.dataset.audioUnlock === "1") return;
+  host.dataset.audioUnlock = "1";
+  const cleanup = () => {
+    host.removeEventListener("pointerdown", unlock);
+    host.removeEventListener("touchstart", unlock);
+    delete host.dataset.audioUnlock;
+  };
+  const unlock = () => {
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    const wasSuspended = ctx.state !== "running";
+    if (wasSuspended) resumeAudio();
+    setTimeout(() => {
+      if (getAudioCtx()?.state !== "running") return;
+      cleanup();
+      if (wasSuspended) toast("声音已开启");
+    }, 150);
+  };
+  host.addEventListener("pointerdown", unlock);
+  host.addEventListener("touchstart", unlock, { passive: true });
+}
+
+/** 启动后检查音频状态；仍被挂起时提示用户点一下画面。 */
+function ensureAudio() {
+  const ctx = getAudioCtx();
+  if (!ctx || ctx.state === "running") return;
+  resumeAudio();
+  armAudioUnlock();
+  setTimeout(() => {
+    if (getAudioCtx()?.state !== "running") toast("点击画面以启用声音");
+  }, 300);
+}
+
+// ---------------------------------------------------------------- 开始提示
+
+function showStartHint() {
+  if ($("#start-hint")) return;
+  const stage = $(".play-stage");
+  if (!stage) return;
+  const el = document.createElement("div");
+  el.id = "start-hint";
+  el.className = "start-hint";
+  el.textContent = "点击「开始游戏」启动 · 声音需要一次点击才能开启";
+  stage.appendChild(el);
+}
+
+function hideStartHint() {
+  $("#start-hint")?.remove();
+}
+
+// ---------------------------------------------------------------- 画面尺寸
+
+/**
+ * 按核心真实的显示宽高比（含 PAR 修正）把 canvas 缩放到舞台内最大尺寸。
+ * canvas 的像素缓冲跟随 CSS 尺寸，所以这里写内联 px 即可让画面铺满可用区域，
+ * 同时保持核心的宽高比，不产生额外黑边。
+ */
+function fitCanvas() {
+  const stage = $(".play-stage");
+  const cv = $("#game canvas");
+  if (!stage || !cv) return;
+  let aspect = 4 / 3;
+  try {
+    const gm = window.EJS_emulator?.gameManager;
+    const a = gm?.getVideoDimensions?.("aspect");
+    if (typeof a === "number" && a > 0.1 && a < 10) aspect = a;
+  } catch {}
+  const availW = stage.clientWidth;
+  const availH = stage.clientHeight;
+  if (availW <= 0 || availH <= 0) return;
+  let w = availW, h = w / aspect;
+  if (h > availH) { h = availH; w = h * aspect; }
+  // 取整到偶数，避免某些 core 对奇数尺寸敏感
+  w = Math.max(2, Math.round(w / 2) * 2);
+  h = Math.max(2, Math.round(h / 2) * 2);
+  cv.style.width = w + "px";
+  cv.style.height = h + "px";
+}
+
+window.addEventListener("resize", fitCanvas);
+window.addEventListener("orientationchange", () => setTimeout(fitCanvas, 300));
+
 window.EJS_onGameStart = function () {
   state.emulatorReady = true;
   startAutoSave();
+  hideStartHint();
+  // 给 core 一点点时间创建 / 恢复音频上下文，再做兜底检查
+  setTimeout(ensureAudio, 300);
+  fitCanvas();
+  setTimeout(fitCanvas, 300);   // aspect 这时才稳定
+  setTimeout(fitCanvas, 1000);
 };
 
 // ---------------------------------------------------------------- 自动存档
@@ -303,11 +421,18 @@ async function boot() {
   window.EJS_gameUrl = api(`/api/games/${gameId}/rom`);
   window.EJS_pathtodata = "emulatorjs/";
   window.EJS_language = "zh-CN";
-  window.EJS_startOnLoaded = true;
+  // 关键：不要自动启动。自动启动发生在页面加载时，浏览器还没有任何用户手势，
+  // AudioContext 会被挂起，而核心主循环依赖音频时钟，导致手机端卡在第一帧且无声。
+  // 交给 EmulatorJS 的「开始游戏」按钮，由用户点击产生手势。
+  window.EJS_startOnLoaded = false;
+  window.EJS_startButtonName = "开始游戏";
   window.EJS_disableDatabases = true;
   window.EJS_disableLocalStorage = false;
   window.EJS_defaultOptions = { "save-state-location": "browser" };
   if (biosUrl) window.EJS_biosUrl = biosUrl;
+
+  // 未点击启动前 canvas 是空的，给用户一个明确提示
+  showStartHint();
 
   // 载入运行时
   const script = document.createElement("script");
