@@ -332,9 +332,59 @@
   white-space: normal;
 }
 .pad-editor .tip { color: rgba(255, 255, 255, .72); white-space: nowrap; }
-.pad-editor label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.pad-editor input[type="range"] { width: 110px; accent-color: var(--accent); }
+.pad-editor .pad-ctl { white-space: nowrap; }
 .pad-editor .btn { height: 30px; padding: 0 10px; font-size: 12px; }
+
+/*
+ * 自定义滑杆：用 div 而非 <input type=range>，全屏内不聚焦原生控件，
+ * 避免手机浏览器弹「检测到你在输入，是否退出全屏」。
+ */
+.rt-slider {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  width: 110px;
+  height: 30px;
+  touch-action: none;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.rt-slider-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .22);
+  pointer-events: none;
+}
+.rt-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  width: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.rt-slider-thumb {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .55);
+  pointer-events: none;
+}
+.rt-slider.dragging .rt-slider-thumb { transform: scale(1.12); }
 
 .pad-editing .ejs_virtualGamepad_button,
 .pad-editing .ejs_dpad_main {

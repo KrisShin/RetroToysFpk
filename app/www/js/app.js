@@ -69,12 +69,36 @@ async function fetchJSON(path, opts) {
   return res.json();
 }
 
+// ---------------------------------------------------------------- 最近游玩
+
+// 记录由 play.js 在游戏真正启动时写入；首页只负责读取与排序。
+const RECENT_KEY = "retrotoys.recentGames";
+const RECENT_MAX = 20;
+
+function readRecent() {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+    if (!Array.isArray(list)) return [];
+    return list.filter((x) => x && typeof x.id === "string" && x.id).slice(0, RECENT_MAX);
+  } catch {
+    return [];
+  }
+}
+
+function writeRecent(list) {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX)));
+  } catch {}
+}
+
 // ---------------------------------------------------------------- 渲染
 
 function renderSystems() {
   const nav = $("#systems");
   const total = state.libraryTotal || Object.values(state.counts).reduce((a, b) => a + b, 0);
   const items = [{ key: "all", label: "全部游戏", count: total }];
+  // 最近游玩：即使为空也显示（点进去给空状态提示），手机窄屏侧栏仍可见。
+  items.push({ key: "recent", label: "最近游玩", count: readRecent().length });
   if (state.favoriteTotal > 0 || state.filter === "favorites") {
     items.push({ key: "favorites", label: "收藏", count: state.favoriteTotal });
   }
@@ -125,10 +149,41 @@ function coverFor(game) {
   return el;
 }
 
+// 空状态要有针对性，避免「最近游玩」为空时仍提示去放 ROM。
+function renderEmptyState() {
+  const empty = $("#empty");
+  const h2 = empty.querySelector("h2");
+  const desc = empty.querySelector("p");
+  const hint = empty.querySelector(".hint");
+  if (!h2 || !desc) return;
+  const libraryEmpty = !state.libraryTotal;
+  if (hint) hint.hidden = !libraryEmpty;
+  if (libraryEmpty) {
+    h2.textContent = "还没有识别到游戏";
+    desc.innerHTML = '把 ROM 文件放进共享目录 <code>com.kris.retrotoys/roms</code>（可在文件管理器中看到），再点右上角「扫描」。';
+    return;
+  }
+  if (state.query) {
+    h2.textContent = "没有找到匹配的游戏";
+    desc.textContent = `没有与「${state.query}」匹配的游戏，换个关键词试试。`;
+  } else if (state.filter === "recent") {
+    h2.textContent = "还没有最近游玩记录";
+    desc.textContent = "进入任意游戏并点「开始游戏」后，这里会按最近顺序列出，下次就不用再翻找或搜索了。";
+  } else if (state.filter === "favorites") {
+    h2.textContent = "还没有收藏";
+    desc.textContent = "在游戏卡片右上角点星标即可收藏。";
+  } else {
+    h2.textContent = "这个机型还没有游戏";
+    desc.textContent = "换个分类，或点右上角「扫描」重新识别 ROM。";
+  }
+}
+
 function renderGames() {
   const grid = $("#grid");
   grid.innerHTML = "";
-  $("#empty").hidden = state.games.length > 0;
+  const empty = $("#empty");
+  empty.hidden = state.games.length > 0;
+  if (!empty.hidden) renderEmptyState();
   $("#loading").hidden = true;
 
   const frag = document.createDocumentFragment();
@@ -194,17 +249,40 @@ function renderGames() {
 async function loadGames() {
   const params = new URLSearchParams({ q: state.query, sort: state.sort });
   if (state.filter === "favorites") params.set("favorite", "1");
-  else params.set("system", state.filter);
+  // recent 不传 system：取全库（可带搜索词），再按本机游玩记录重排。
+  else if (state.filter !== "recent") params.set("system", state.filter);
   const data = await fetchJSON(`/api/games?${params}`);
-  state.games = data.games;
   state.counts = data.counts;
   state.libraryTotal = data.libraryTotal || 0;
   state.favoriteTotal = data.favoriteTotal || 0;
+  if (state.filter === "recent") {
+    const byId = new Map(data.games.map((g) => [g.id, g]));
+    const seen = new Set();
+    const ordered = [];
+    for (const rec of readRecent()) {
+      const g = byId.get(rec.id);
+      if (!g || seen.has(g.id)) continue;
+      seen.add(g.id);
+      ordered.push(g);
+    }
+    state.games = ordered;
+    // 只在浏览全库时清掉已从库里删除的记录；搜索时保留，避免误删。
+    if (!state.query) {
+      const allIds = new Set(data.games.map((g) => g.id));
+      const saved = readRecent();
+      const kept = saved.filter((rec) => allIds.has(rec.id));
+      if (kept.length !== saved.length) writeRecent(kept);
+    }
+  } else {
+    state.games = data.games;
+  }
   const sysRes = state.systems.length ? null : await fetchJSON("/api/systems");
   if (sysRes) state.systems = sysRes.systems;
   renderSystems();
   renderGames();
-  $("#subtitle").textContent = `${data.libraryTotal} 个游戏 · ${Object.keys(data.counts).length} 种机型`;
+  $("#subtitle").textContent = state.filter === "recent"
+    ? `最近游玩 ${state.games.length} 个 · 记录保存在本机`
+    : `${data.libraryTotal} 个游戏 · ${Object.keys(data.counts).length} 种机型`;
 }
 
 async function loadMe() {
@@ -234,6 +312,14 @@ $("#search").addEventListener("input", (e) => {
 $("#sort").addEventListener("change", (e) => {
   state.sort = e.target.value;
   loadGames();
+});
+
+// 从游戏页返回时浏览器可能直接恢复 bfcache，此时不会重跑 init：
+// 刷新侧栏计数，若正停在「最近游玩」则按最新记录重排。
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  renderSystems();
+  if (state.filter === "recent") loadGames();
 });
 
 $("#refresh").addEventListener("click", async () => {

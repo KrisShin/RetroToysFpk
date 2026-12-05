@@ -74,6 +74,25 @@ function showStageMsg(msg) {
   el.hidden = false;
 }
 
+/** 当前全屏元素（含旧 WebKit 前缀）。全屏只能由用户点「全屏」按钮或 EJS 菜单触发。 */
+function fullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+/**
+ * 全屏内聚焦原生 range 控件时，部分手机浏览器/WebView 会弹
+ * 「检测到你在输入，是否退出全屏？」。布局编辑器已改用不聚焦的 div 滑杆，
+ * 这里再兜底：全屏内任何 range 一旦拿到焦点立刻 blur（EJS 音量滑杆也适用），
+ * 只处理 range，不能影响 EJS 设置面板的文本框。
+ */
+document.addEventListener("focusin", (e) => {
+  if (!fullscreenElement()) return;
+  const t = e.target;
+  if (t && t.tagName === "INPUT" && t.type === "range") {
+    try { t.blur(); } catch {}
+  }
+}, true);
+
 function fmtTime(ms) {
   if (!ms) return "-";
   const d = new Date(ms);
@@ -90,6 +109,243 @@ function romCacheEnabled() {
   } catch {
     return true;
   }
+}
+
+// ---------------------------------------------------------------- 最近游玩记录
+
+const RECENT_KEY = "retrotoys.recentGames";
+const RECENT_MAX = 20;
+
+/** 真正进入游戏时记一条；同一游戏去重后置顶，最多 20 条。 */
+function recordRecentGame() {
+  if (!state.game?.id) return;
+  try {
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]"); } catch {}
+    if (!Array.isArray(list)) list = [];
+    list = list.filter((x) => x && x.id !== state.game.id);
+    list.unshift({
+      id: state.game.id,
+      name: state.game.name,
+      systemLabel: state.system?.label || state.game.systemLabel || "",
+      at: Date.now(),
+    });
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX)));
+  } catch {}
+}
+
+// ---------------------------------------------------------------- ROM 本地缓存
+//
+// 为什么不用 EJS 自带的 IndexedDB 缓存：它的命中和写入都依赖 HEAD 响应的
+// Content-Length，飞牛网关/中继可能剥掉该头，比较 `content-length === xxx`
+// 永远为假（NaN < limit 也为假），于是每次都静默重下。这里由前端自己把
+// ROM 存成 Blob：第二次进入直接用 blob: URL 交给 EJS，连 HEAD 都不发。
+// 首次填充就是一次普通的 GET（和 EJS 原来那次下载相同），不额外占带宽。
+
+const ROM_CACHE_DB = "retrotoys-roms";
+const ROM_CACHE_STORE = "roms";
+const ROM_CACHE_MAX_FILE = 64 * 1024 * 1024;   // 单文件上限，排除 PS1 大镜像
+const ROM_CACHE_MAX_TOTAL = 512 * 1024 * 1024; // 本地缓存总量上限
+const ROM_CACHE_MAX_ENTRIES = 24;
+
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(label + " 超时")), ms);
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); }
+    );
+  });
+}
+
+function idbOpenRomCache() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) {
+      reject(new Error("IndexedDB 不可用"));
+      return;
+    }
+    let req;
+    try {
+      req = indexedDB.open(ROM_CACHE_DB, 1);
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(ROM_CACHE_STORE)) {
+        db.createObjectStore(ROM_CACHE_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("打开 IndexedDB 失败"));
+    req.onblocked = () => reject(new Error("IndexedDB 被其他页面占用"));
+  });
+}
+
+function idbRequest(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB 请求失败"));
+  });
+}
+
+function idbTxDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error("IndexedDB 事务失败"));
+    tx.onabort = () => reject(tx.error || new Error("IndexedDB 事务中止"));
+  });
+}
+
+function romCacheKey(id, version) {
+  return `${id}@${version}`;
+}
+
+async function romCacheRead(db, key) {
+  const tx = db.transaction(ROM_CACHE_STORE, "readonly");
+  const rec = await idbRequest(tx.objectStore(ROM_CACHE_STORE).get(key));
+  if (!rec || !rec.blob || typeof rec.blob.size !== "number" || rec.blob.size <= 0) return null;
+  return rec;
+}
+
+async function romCacheDelete(db, keys) {
+  if (!keys.length) return;
+  const tx = db.transaction(ROM_CACHE_STORE, "readwrite");
+  const store = tx.objectStore(ROM_CACHE_STORE);
+  for (const k of keys) store.delete(k);
+  await idbTxDone(tx);
+}
+
+/** 写入后清理：同游戏的旧版本立即删，其余按写入时间淘汰到上限以内。 */
+async function romCachePrune(db, keepKey, keepGameId) {
+  const keys = await idbRequest(
+    db.transaction(ROM_CACHE_STORE, "readonly").objectStore(ROM_CACHE_STORE).getAllKeys()
+  );
+  const prefix = `${keepGameId}@`;
+  const stale = keys.filter(
+    (k) => typeof k === "string" && k.startsWith(prefix) && k !== keepKey
+  );
+  await romCacheDelete(db, stale);
+
+  const remainingKeys = await idbRequest(
+    db.transaction(ROM_CACHE_STORE, "readonly").objectStore(ROM_CACHE_STORE).getAllKeys()
+  );
+  const values = await idbRequest(
+    db.transaction(ROM_CACHE_STORE, "readonly").objectStore(ROM_CACHE_STORE).getAll()
+  );
+  const entries = remainingKeys
+    .map((k, i) => ({
+      key: k,
+      at: Number(values[i] && values[i].at) || 0,
+      size: Number(values[i] && values[i].size) || 0,
+    }))
+    .sort((a, b) => a.at - b.at);
+  let total = entries.reduce((sum, e) => sum + e.size, 0);
+  let count = entries.length;
+  const drop = [];
+  for (const e of entries) {
+    if (count <= ROM_CACHE_MAX_ENTRIES && total <= ROM_CACHE_MAX_TOTAL) break;
+    if (e.key === keepKey) continue;
+    drop.push(e.key);
+    total -= e.size;
+    count--;
+  }
+  await romCacheDelete(db, drop);
+}
+
+async function romCacheWrite(db, key, id, blob) {
+  const tx = db.transaction(ROM_CACHE_STORE, "readwrite");
+  tx.objectStore(ROM_CACHE_STORE).put(
+    { gameId: id, size: blob.size, at: Date.now(), blob },
+    key
+  );
+  await idbTxDone(tx);
+  await romCachePrune(db, key, id);
+}
+
+/** 流式读取 ROM 并组 Blob；网关不给 Content-Length 也能按实际字节判断上限。 */
+async function fetchRomBlob(url, onProgress) {
+  const res = await fetch(url, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const declared = Number(res.headers.get("content-length")) || 0;
+  if (declared > ROM_CACHE_MAX_FILE) return { oversize: true, size: declared };
+
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const blob = await res.blob();
+    if (blob.size > ROM_CACHE_MAX_FILE) return { oversize: true, size: blob.size };
+    if (!blob.size) throw new Error("ROM 为空");
+    return { blob };
+  }
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.length) {
+      chunks.push(value);
+      loaded += value.length;
+    }
+    if (loaded > ROM_CACHE_MAX_FILE) {
+      try { await reader.cancel(); } catch {}
+      return { oversize: true, size: loaded };
+    }
+    if (onProgress) onProgress(loaded, declared);
+  }
+  if (!loaded) throw new Error("ROM 为空");
+  return { blob: new Blob(chunks) };
+}
+
+/**
+ * 优先读本地缓存；未命中则下载并写入。任何失败都返回 null，
+ * 调用方回退到原来的直连 URL，不影响游戏本身能否启动。
+ */
+async function prepareRomCache(game, version, url) {
+  const key = romCacheKey(game.id, version);
+  let db = null;
+  try {
+    db = await withTimeout(idbOpenRomCache(), 4000, "IndexedDB");
+  } catch (err) {
+    console.warn("[rom-cache] IndexedDB 不可用，回退直连", err);
+  }
+
+  if (db) {
+    try {
+      const hit = await romCacheRead(db, key);
+      if (hit) {
+        try { db.close(); } catch {}
+        console.info("[rom-cache] 命中本地缓存", key, hit.blob.size);
+        return { blob: hit.blob, hit: true };
+      }
+    } catch (err) {
+      console.warn("[rom-cache] 读取缓存失败", err);
+    }
+  }
+
+  const got = await fetchRomBlob(url, (loaded, total) => {
+    if (total > 0) {
+      setStartHint(`首次缓存 ROM… ${Math.min(100, Math.round((loaded / total) * 100))}%`);
+    } else {
+      setStartHint(`正在下载 ROM… ${(loaded / 1048576).toFixed(1)} MB`);
+    }
+  });
+  if (got.oversize) {
+    try { db && db.close(); } catch {}
+    console.info("[rom-cache] ROM 超过单文件上限，不缓存", got.size);
+    return { oversize: true };
+  }
+  if (db) {
+    try {
+      await romCacheWrite(db, key, game.id, got.blob);
+      console.info("[rom-cache] 已写入本地缓存", key, got.blob.size);
+    } catch (err) {
+      console.warn("[rom-cache] 写入缓存失败（不影响本次游戏）", err);
+    }
+    try { db.close(); } catch {}
+  }
+  return { blob: got.blob };
 }
 
 /** 从 saves 里挑最新的一条（SRAM 与即时存档一起比较 updatedAt）。 */
@@ -405,36 +661,14 @@ function ensureAudio() {
 
 // ---------------------------------------------------------------- 开始提示
 
-// ---------------------------------------------------------------- 手机自动全屏
-
-/**
- * 手机/平板点「开始游戏」时顺手进入全屏：既隐藏地址栏腾出高度，
- * 也能让非全屏时看不到的肩键回到可视区域。全屏请求必须发生在
- * 用户手势里，所以挂在开始按钮的 pointerup/click 上。
- * iPhone Safari 不支持元素全屏时会静默跳过。
- */
-function armAutoFullscreen() {
-  if (!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches)) return;
-  const stage = document.querySelector(".play-stage");
-  if (!stage) return;
-  let lastTry = 0;
-  const enter = (e) => {
-    const t = e.target;
-    if (!t || !t.closest || !t.closest(".ejs_start_button")) return;
-    if (document.fullscreenElement || Date.now() - lastTry < 1500) return;
-    lastTry = Date.now();
-    const req = stage.requestFullscreen || stage.webkitRequestFullscreen;
-    if (!req) return;
-    try {
-      const p = req.call(stage, { navigationUI: "hide" });
-      if (p && typeof p.catch === "function") p.catch(() => {});
-    } catch {}
-  };
-  document.addEventListener("click", enter, false);
-}
-armAutoFullscreen();
-
 // ---------------------------------------------------------------- 手柄布局调整
+
+/*
+ * 不再在点「开始游戏」时自动请求全屏。
+ * 上一版这里会和 EJS 的开始/全屏逻辑抢同一次手势，而且在部分手机浏览器里
+ * 反复 requestFullscreen 会触发「是否退出全屏」的原生提示。
+ * 现在全屏只由顶栏「全屏」按钮或 EJS 菜单里的全屏项显式触发。
+ */
 
 const PAD_ITEMS = [
   { sel: ".ejs_dpad_main", label: "方向键" },
@@ -546,10 +780,12 @@ function syncPadSelection() {
 
 function stopPadTouch(e) {
   if (!padEdit) return;
-  if (e.target && e.target.closest && e.target.closest("#game")) {
-    e.preventDefault();
-    e.stopPropagation();
-  }
+  if (!(e.target && e.target.closest && e.target.closest("#game"))) return;
+  // 编辑器现在挂在 #game（当前全屏元素）里面，按钮/滑杆也在 #game 内；
+  // 若一并 preventDefault，浏览器不会给「完成/重置」合成 click，按钮就失灵。
+  if (e.target.closest(".pad-editor")) return;
+  e.preventDefault();
+  e.stopPropagation();
 }
 
 function onPadPointerDown(e) {
@@ -653,25 +889,122 @@ function onPadPointerUp() {
   scheduleFitCanvas(60);
 }
 
+/**
+ * 不聚焦原生控件的滑杆。
+ *
+ * 全屏内出现 <input type="range"> 时，部分手机浏览器/WebView 会弹
+ * 「检测到你在输入，是否退出全屏？」；布局编辑器里的两个滑杆正是全屏内
+ * 唯一的输入控件，是这一回归的主要来源。这里用 div + Pointer Events 实现，
+ * 保留 `value` 属性（字符串）与 `input` 事件，调用方和探针无需特殊处理。
+ */
+function makeSlider(id, label, min, max, step) {
+  const el = document.createElement("span");
+  el.id = id;
+  el.className = "rt-slider";
+  el.setAttribute("role", "slider");
+  el.setAttribute("aria-label", label);
+  el.setAttribute("aria-valuemin", String(min));
+  el.setAttribute("aria-valuemax", String(max));
+  el.innerHTML =
+    '<span class="rt-slider-track"></span>' +
+    '<span class="rt-slider-fill"></span>' +
+    '<span class="rt-slider-thumb"></span>';
+
+  const fill = el.querySelector(".rt-slider-fill");
+  const thumb = el.querySelector(".rt-slider-thumb");
+  let value = min;
+
+  const snap = (n) => {
+    const steps = Math.round((n - min) / step);
+    const v = min + steps * step;
+    return Math.min(max, Math.max(min, Number(v.toFixed(4))));
+  };
+  const fmt = (v) => String(Number(v.toFixed(4)));
+  const paint = () => {
+    const ratio = (value - min) / (max - min);
+    const pct = `${(Math.min(1, Math.max(0, ratio)) * 100).toFixed(2)}%`;
+    fill.style.width = pct;
+    thumb.style.left = pct;
+    el.setAttribute("aria-valuenow", fmt(value));
+  };
+
+  Object.defineProperty(el, "value", {
+    configurable: false,
+    get: () => fmt(value),
+    set: (v) => {
+      const n = Number(v);
+      value = Number.isFinite(n) ? snap(n) : min;
+      paint();
+    },
+  });
+
+  const setFromClientX = (clientX) => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0) return;
+    const ratio = (clientX - r.left) / r.width;
+    const next = snap(min + ratio * (max - min));
+    if (next === value) return;
+    value = next;
+    paint();
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    el.classList.add("dragging");
+    try { el.setPointerCapture(e.pointerId); } catch {}
+    setFromClientX(e.clientX);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!el.classList.contains("dragging")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setFromClientX(e.clientX);
+  });
+  const endDrag = (e) => {
+    if (!el.classList.contains("dragging")) return;
+    el.classList.remove("dragging");
+    try { el.releasePointerCapture(e.pointerId); } catch {}
+  };
+  el.addEventListener("pointerup", endDrag);
+  el.addEventListener("pointercancel", endDrag);
+
+  el.value = min;
+  return el;
+}
+
+/** 编辑器挂在当前全屏元素里：EJS 菜单进的全屏是 #game，挂在 .play-stage 会不可见。 */
+function padEditorHost() {
+  return fullscreenElement() || document.querySelector(".play-stage");
+}
+
 function openPadEditor() {
   if (padEdit) return;
   if (!state.emulatorReady) {
     toast("开始游戏后再调整手柄布局");
     return;
   }
-  const stage = document.querySelector(".play-stage");
-  if (!stage) return;
+  const host = padEditorHost();
+  if (!host) return;
   document.body.classList.add("pad-editing");
   const box = document.createElement("div");
   box.id = "pad-editor";
   box.className = "pad-editor";
   box.innerHTML =
     '<span class="tip">拖动按键 / 画面调整位置</span>' +
-    '<label>大小<input id="pad-size" type="range" min="0.6" max="1.8" step="0.05" value="1" /></label>' +
-    '<label>画面<input id="canvas-size" type="range" min="0.5" max="1" step="0.02" value="1" /></label>' +
+    '<span class="pad-ctl">大小</span>' +
+    '<span class="pad-ctl">画面</span>' +
     '<button type="button" id="pad-reset" class="btn ghost">重置</button>' +
     '<button type="button" id="pad-done" class="btn">完成</button>';
-  stage.appendChild(box);
+  const padSize = makeSlider("pad-size", "按键大小", 0.6, 1.8, 0.05);
+  const canvasSize = makeSlider("canvas-size", "画面大小", 0.5, 1, 0.02);
+  // 插到对应的说明文字后面，保持「大小 [滑杆] 画面 [滑杆]」的可读顺序
+  const ctl = box.querySelectorAll(".pad-ctl");
+  ctl[0].after(padSize);
+  ctl[1].after(canvasSize);
+  host.appendChild(box);
   padEdit = {
     selected: null,
     box,
@@ -787,7 +1120,14 @@ function injectMenuPadButton() {
     } catch {}
     openPadEditor();
   });
-  menu.appendChild(btn);
+  // 不要追加到最右端：EJS 的「退出」按钮本来就是最后一项，贴着屏幕边缘，
+  // 手机边缘手势/误触很容易点到它。把「布局」放在退出左边一格。
+  const exitBtn = menu.lastElementChild;
+  if (exitBtn && exitBtn.classList && exitBtn.classList.contains("ejs_menu_button")) {
+    menu.insertBefore(btn, exitBtn);
+  } else {
+    menu.appendChild(btn);
+  }
   return true;
 }
 
@@ -810,6 +1150,8 @@ function armMenuPadButton() {
   }, 500);
 }
 
+const START_HINT = "点击「开始游戏」启动 · 声音需要一次点击才能开启";
+
 function showStartHint() {
   if ($("#start-hint")) return;
   const stage = $(".play-stage");
@@ -817,8 +1159,13 @@ function showStartHint() {
   const el = document.createElement("div");
   el.id = "start-hint";
   el.className = "start-hint";
-  el.textContent = "点击「开始游戏」启动 · 声音需要一次点击才能开启";
+  el.textContent = START_HINT;
   stage.appendChild(el);
+}
+
+function setStartHint(text) {
+  const el = $("#start-hint");
+  if (el) el.textContent = text;
 }
 
 function hideStartHint() {
@@ -993,12 +1340,22 @@ function scheduleFitCanvas(delay = 150) {
 
 window.addEventListener("resize", () => scheduleFitCanvas(150));
 window.addEventListener("orientationchange", () => setTimeout(fitCanvas, 300));
-// 进入/退出全屏后可用区（刘海、手柄位置）会变，重新量一次
-document.addEventListener("fullscreenchange", () => scheduleFitCanvas(120));
-document.addEventListener("webkitfullscreenchange", () => scheduleFitCanvas(120));
+// 进入/退出全屏后可用区（刘海、手柄位置）会变，重新量一次。
+// 全屏元素切换时把已经打开的布局编辑器搬进新的顶层元素：
+// 全屏只渲染 top layer 里的内容，留在外面会让编辑条「消失」，点击落到
+// EJS 菜单/退出按钮上，用户看到的就是「调布局却弹退出全屏」。
+function onFullscreenChange() {
+  scheduleFitCanvas(120);
+  if (!padEdit) return;
+  const host = padEditorHost();
+  if (host && padEdit.box.parentElement !== host) host.appendChild(padEdit.box);
+}
+document.addEventListener("fullscreenchange", onFullscreenChange);
+document.addEventListener("webkitfullscreenchange", onFullscreenChange);
 
 window.EJS_onGameStart = function () {
   state.emulatorReady = true;
+  recordRecentGame();
   startAutoSave();
   hideStartHint();
   // gameManager 此时已就绪；稍等核心完成首帧初始化再灌入 NAS 存档。
@@ -1079,6 +1436,8 @@ async function boot() {
   $("#game-sub").textContent = `${state.system ? state.system.label : state.game.system} · ${state.core}`;
   buildCoreSelect();
   renderSaves();
+  // 缓存/ROM 下载可能持续一会儿，先给用户一个可见提示（启动成功后移除）
+  showStartHint();
 
   // 启动时检测 NAS 存档：有就询问是否加载并继续。用户在加载 EmulatorJS
   // 期间就能作答，选择结果等 EJS_onGameStart（gameManager 就绪）后执行。
@@ -1103,16 +1462,42 @@ async function boot() {
     } catch {}
   }
 
+  // 版本化 URL：同一游戏的同一 ROM 版本 URL 恒定，便于本地缓存按版本失效；
+  // gameId 必须带上，批量拷贝的 ROM 常出现大小与 mtime 完全相同，只拼版本仍会串档。
+  const romApiUrl =
+    api(`/api/games/${gameId}/rom`) +
+    (romVersion ? `?v=${encodeURIComponent(gameId)}-${romVersion}` : "");
+
+  // 缓存优先：命中就直接用 blob: URL，EJS 不会发任何 ROM 网络请求；
+  // 未命中的首次下载在这里完成并写入 IndexedDB（进度显示在开始提示里）。
+  let emuGameUrl = romApiUrl;
+  let emuGameName = state.game.name;
+  if (wantRomCache) {
+    setStartHint("正在检查 ROM 缓存…");
+    try {
+      const cached = await prepareRomCache(state.game, romVersion, romApiUrl);
+      if (cached && cached.blob) {
+        emuGameUrl = URL.createObjectURL(cached.blob);
+        // blob: URL 下 EJS 用 EJS_gameName 当 ROM 文件名，必须补扩展名，
+        // 核心/压缩检测才能按 .nes/.zip/.iso 等正常识别。
+        if (state.game.ext) emuGameName = `${state.game.name}.${state.game.ext}`;
+        setStartHint(cached.hit ? "已从本地缓存读取 ROM" : "ROM 已缓存，本次启动不再下载");
+      } else if (cached && cached.oversize) {
+        setStartHint("ROM 较大，本次不缓存");
+      } else {
+        setStartHint(START_HINT);
+      }
+    } catch (err) {
+      console.warn("[rom-cache] 准备缓存失败，回退直连", err);
+      setStartHint(START_HINT);
+    }
+  }
+
   // EmulatorJS 全局配置
   window.EJS_player = "#game";
   window.EJS_core = state.core;
-  window.EJS_gameName = state.game.name;
-  // 版本化 URL：同一游戏的同一 ROM 版本 URL 恒定，EJS 据此做 IndexedDB 缓存键，
-  // 版本（size+mtime）变化时自然未命中；gameId 必须带上，批量拷贝的 ROM 常出现
-  // 大小与 mtime 完全相同，只拼版本仍会串档。
-  window.EJS_gameUrl =
-    api(`/api/games/${gameId}/rom`) +
-    (romVersion ? `?v=${encodeURIComponent(gameId)}-${romVersion}` : "");
+  window.EJS_gameName = emuGameName;
+  window.EJS_gameUrl = emuGameUrl;
   window.EJS_pathtodata = "emulatorjs/";
   window.EJS_language = "zh-CN";
   // 关键：不要自动启动。自动启动发生在页面加载时，浏览器还没有任何用户手势，
@@ -1137,7 +1522,7 @@ async function boot() {
     try {
       const gid = parseInt(String(gameId).slice(0, 8), 16) || 1;
       window.EJS_gameID = gid;
-      const key = `ejs-${gid}-${state.system ? state.system.key : state.core}-${state.game.name}-settings`;
+      const key = `ejs-${gid}-${state.system ? state.system.key : state.core}-${emuGameName}-settings`;
       const saved = JSON.parse(localStorage.getItem(key) || "{}");
       if (!saved.settings || typeof saved.settings !== "object") saved.settings = {};
       if (!saved.controlSettings || typeof saved.controlSettings !== "object") saved.controlSettings = {};
@@ -1159,9 +1544,6 @@ async function boot() {
   // 分支永远走不到，自定义项会被丢掉。所以这里等菜单栏建好后自己追加。
   armMenuPadButton();
 
-  // 未点击启动前 canvas 是空的，给用户一个明确提示
-  showStartHint();
-
   // 载入运行时
   const script = document.createElement("script");
   script.src = "emulatorjs/loader.js";
@@ -1175,9 +1557,26 @@ window.addEventListener("beforeunload", () => {
 
 $("#back").addEventListener("click", () => history.back());
 $("#fullscreen").addEventListener("click", () => {
-  const stage = document.querySelector(".play-stage");
-  if (!document.fullscreenElement) stage.requestFullscreen?.();
-  else document.exitFullscreen?.();
+  // 和 EJS 菜单里的全屏项保持同一个目标（#game），否则两边对「当前是否全屏」
+  // 的判断会错位：EJS 菜单退不出我们的舞台全屏，我们的按钮也接管不了 #game。
+  const target = $("#game") || document.querySelector(".play-stage");
+  if (!target) return;
+  if (!fullscreenElement()) {
+    const req = target.requestFullscreen || target.webkitRequestFullscreen;
+    if (!req) {
+      toast("当前浏览器不支持全屏");
+      return;
+    }
+    try {
+      const p = req.call(target, { navigationUI: "hide" });
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {}
+  } else {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (exit) {
+      try { exit.call(document); } catch {}
+    }
+  }
 });
 
 $("#pad-layout").addEventListener("click", openPadEditor);
