@@ -4,6 +4,18 @@
   overflow: hidden;
 }
 
+/*
+ * 刘海 / 状态栏 / 手势条安全区。
+ * play.html 已开启 viewport-fit=cover，全屏时窗口会铺到状态栏和刘海下方，
+ * 这里把 env() 结果收进自定义属性，CSS 和 play.js（fitCanvas）共用。
+ */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
 .play-shell {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 260px;
@@ -20,7 +32,11 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px;
+  /* 窗口化且开启 viewport-fit=cover 时，顶栏按钮也要避开状态栏/刘海 */
+  padding-top: calc(10px + var(--safe-top));
+  padding-right: calc(16px + var(--safe-right));
+  padding-bottom: 10px;
+  padding-left: calc(16px + var(--safe-left));
   border-bottom: 1px solid var(--line);
   background: var(--bg-soft);
   min-width: 0;
@@ -185,7 +201,10 @@
 /* 手机横屏（如 844×390）：顶栏压缩，把高度尽量留给画面 */
 @media (max-width: 900px) and (orientation: landscape) {
   .play-head {
-    padding: 4px 10px;
+    padding-top: calc(4px + var(--safe-top));
+    padding-right: calc(10px + var(--safe-right));
+    padding-bottom: 4px;
+    padding-left: calc(10px + var(--safe-left));
     gap: 8px;
   }
   .play-title h1 { font-size: 13px; }
@@ -211,14 +230,14 @@
 
   .play-body .ejs_virtualGamepad_left,
   .play-body .ejs_virtualGamepad_right {
-    bottom: calc(46px + env(safe-area-inset-bottom, 0px)) !important;
+    bottom: calc(46px + var(--safe-bottom)) !important;
     /* 左右容器统一高度，L/R 才能在同一条水平线上 */
     height: 125px !important;
   }
-  .play-body .ejs_virtualGamepad_left { left: calc(8px + env(safe-area-inset-left, 0px)) !important; }
-  .play-body .ejs_virtualGamepad_right { right: calc(12px + env(safe-area-inset-right, 0px)) !important; }
+  .play-body .ejs_virtualGamepad_left { left: calc(8px + var(--safe-left)) !important; }
+  .play-body .ejs_virtualGamepad_right { right: calc(12px + var(--safe-right)) !important; }
   /* 顶排按键（少数核心会用到）同样抬高，避开底部手势条 */
-  .play-body .ejs_virtualGamepad_top { bottom: calc(200px + env(safe-area-inset-bottom, 0px)) !important; }
+  .play-body .ejs_virtualGamepad_top { bottom: calc(200px + var(--safe-bottom)) !important; }
 
   /* 底部一排：加速 / 减速 / 选择 / 开始 */
   .play-body .ejs_virtualGamepad_bottom {
@@ -227,7 +246,7 @@
     transform: translateX(-50%);
     width: max-content !important;
     height: auto !important;
-    bottom: calc(4px + env(safe-area-inset-bottom, 0px)) !important;
+    bottom: calc(4px + var(--safe-bottom)) !important;
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
@@ -288,8 +307,9 @@
 /* 全屏时顶栏不可见，用画布左上角的浮动入口进入布局编辑 */
 .pad-float {
   position: absolute;
-  top: 8px;
-  left: 8px;
+  /* 全屏铺到状态栏下方时，入口必须落在安全区内，否则手指点不到 */
+  top: calc(8px + var(--safe-top));
+  left: calc(8px + var(--safe-left));
   z-index: 25;
   display: none;
   align-items: center;
@@ -307,26 +327,35 @@
   .play-stage:-webkit-full-screen .pad-float { display: inline-flex; }
 }
 
+/* EmulatorJS 自带的「显示/隐藏虚拟手柄」开关也在屏幕右上角，同样避开安全区 */
+.play-body .ejs_virtualGamepad_open {
+  top: calc(5px + var(--safe-top)) !important;
+  right: calc(5px + var(--safe-right)) !important;
+}
+
 .pad-editor {
   position: absolute;
-  top: 8px;
+  top: calc(8px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 30;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
-  gap: 10px;
-  max-width: calc(100% - 16px);
+  gap: 8px 10px;
+  /* 横屏刘海在左右两侧，编辑条不能压到安全区外 */
+  max-width: calc(100% - 16px - var(--safe-left) - var(--safe-right));
   padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: rgba(12, 14, 20, .94);
   color: #fff;
   font-size: 12px;
-  white-space: nowrap;
+  white-space: normal;
 }
-.pad-editor .tip { color: rgba(255, 255, 255, .72); }
-.pad-editor label { display: inline-flex; align-items: center; gap: 6px; }
+.pad-editor .tip { color: rgba(255, 255, 255, .72); white-space: nowrap; }
+.pad-editor label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .pad-editor input[type="range"] { width: 110px; accent-color: var(--accent); }
 .pad-editor .btn { height: 30px; padding: 0 10px; font-size: 12px; }
 

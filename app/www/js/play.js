@@ -437,6 +437,8 @@ function onPadPointerUp() {
   layout[padDrag.sel] = { dx: padDrag.dx, dy: padDrag.dy, scale: padDrag.scale };
   savePadLayout(layout);
   padDrag = null;
+  // 拖动结束后按新的按键位置重新给画面让位
+  scheduleFitCanvas(60);
 }
 
 function openPadEditor() {
@@ -479,6 +481,8 @@ function openPadEditor() {
     layout[sel] = cfg;
     savePadLayout(layout);
     applyPadItem(sel, cfg);
+    // 按键变高/变小后，画面可用区跟着变
+    scheduleFitCanvas(60);
   });
 
   // 编辑时拦住游戏输入（EmulatorJS 监听的是 touch 事件）
@@ -511,6 +515,7 @@ function closePadEditor() {
   document.querySelectorAll(".pad-selected").forEach((el) => el.classList.remove("pad-selected"));
   document.body.classList.remove("pad-editing");
   applyPadLayout();
+  scheduleFitCanvas(60);
   try {
     window.EJS_emulator?.play?.();
   } catch {}
@@ -533,34 +538,142 @@ function hideStartHint() {
 
 // ---------------------------------------------------------------- 画面尺寸
 
+/** 读取 :root 上由 env(safe-area-inset-*) 填充的安全区尺寸（px）。 */
+function safeInset(name) {
+  try {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    const n = parseFloat(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isCoarsePointer() {
+  return !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
+}
+
+function isPortraitViewport() {
+  if (window.matchMedia) {
+    const mq = matchMedia("(orientation: portrait)");
+    if (typeof mq.matches === "boolean") return mq.matches;
+  }
+  return window.innerHeight >= window.innerWidth;
+}
+
+/**
+ * 虚拟手柄是浮在画面上的（EmulatorJS 用绝对定位），舞台本身不知道它的存在。
+ * 量出按键区域实际占用的底部高度，让 fitCanvas 把画面放进「手柄上方」的可用区：
+ *  - 竖屏：方向键 / A、B / 肩键 / 底部功能键整体都算进去，画面不再和手柄打架；
+ *  - 横屏：左右手柄落在画面两侧的黑边里，只需避开底部居中的功能键排。
+ * 桌面（鼠标）不预留，保持原来的满屏居中。
+ */
+function padReserveBottom(host) {
+  if (!isCoarsePointer()) return 0;
+  const sr = host.getBoundingClientRect();
+  const portrait = isPortraitViewport();
+  const selectors = portrait
+    ? [
+        ".ejs_virtualGamepad_left",
+        ".ejs_virtualGamepad_right",
+        ".ejs_virtualGamepad_top",
+        ".ejs_virtualGamepad_bottom",
+        // 布局编辑器允许把单个按键拖出容器，所以按键本身也要量
+        ".b_l",
+        ".b_r",
+        ".b_a",
+        ".b_b",
+        ".b_x",
+        ".b_y",
+        ".b_start",
+        ".b_select",
+        ".ejs_dpad_main",
+      ]
+    : [".ejs_virtualGamepad_bottom"];
+  let top = Infinity;
+  for (const sel of selectors) {
+    const el = document.querySelector("#game " + sel);
+    if (!el) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden") continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    if (r.bottom <= sr.top || r.top >= sr.bottom) continue;
+    top = Math.min(top, r.top);
+  }
+  if (!Number.isFinite(top)) return 0;
+  const reserve = Math.max(0, sr.bottom - top + 8);
+  // 布局编辑器允许把按键拖得很高，这里设上限，避免画面被压到不可用
+  return Math.min(reserve, sr.height * 0.45);
+}
+
 /**
  * 按核心真实的显示宽高比（含 PAR 修正）把 canvas 缩放到舞台内最大尺寸。
  * canvas 的像素缓冲跟随 CSS 尺寸，所以这里写内联 px 即可让画面铺满可用区域，
  * 同时保持核心的宽高比，不产生额外黑边。
+ *
+ * 可用区 = 舞台 − 刘海安全区 − 虚拟手柄占用区。竖屏时可用区上移，
+ * 画面随之上移；横屏时扣掉底部功能键高度；桌面没有任何预留，行为不变。
  */
 function fitCanvas() {
   const stage = $(".play-stage");
+  const host = $("#game");
   const cv = $("#game canvas");
-  if (!stage || !cv) return;
+  if (!stage || !host || !cv) return;
   let aspect = 4 / 3;
   try {
     const gm = window.EJS_emulator?.gameManager;
     const a = gm?.getVideoDimensions?.("aspect");
     if (typeof a === "number" && a > 0.1 && a < 10) aspect = a;
   } catch {}
-  const availW = stage.clientWidth;
-  const availH = stage.clientHeight;
+  // canvas 的定位父级是 #game，所以尺寸和坐标都以宿主为准：
+  // 窗口化时宿主正好铺满舞台，全屏时无论是舞台还是 #game 自身全屏，
+  // 宿主都会变成视口大小，量它都能拿到正确的可用区。
+  const hostW = host.clientWidth;
+  const hostH = host.clientHeight;
+  if (hostW <= 0 || hostH <= 0) return;
+
+  const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+  const inFullscreen = !!fsEl && (fsEl === stage || fsEl === host);
+  const coarse = isCoarsePointer();
+  const insetLeft = safeInset("--safe-left");
+  const insetRight = safeInset("--safe-right");
+  // 窗口化时舞台顶栏已经让出状态栏，只有全屏才需要在宿主内部再躲一次刘海
+  const insetTop = inFullscreen ? safeInset("--safe-top") : 0;
+  const insetBottom = Math.max(
+    padReserveBottom(host),
+    coarse ? safeInset("--safe-bottom") : 0
+  );
+
+  const availW = hostW - insetLeft - insetRight;
+  const availH = hostH - insetTop - insetBottom;
   if (availW <= 0 || availH <= 0) return;
   let w = availW, h = w / aspect;
   if (h > availH) { h = availH; w = h * aspect; }
   // 取整到偶数，避免某些 core 对奇数尺寸敏感
   w = Math.max(2, Math.round(w / 2) * 2);
   h = Math.max(2, Math.round(h / 2) * 2);
-  // 尺寸没变就不写内联样式：手机地址栏收起/展开会连续触发 resize，
+
+  // 在可用区内居中；CSS 的 left/top 50% 是舞台中心，这里用内联值覆盖
+  const cx = Math.round(insetLeft + availW / 2);
+  const cy = Math.round(insetTop + availH / 2);
+  const leftCss = cx + "px";
+  const topCss = cy + "px";
+  const wCss = w + "px";
+  const hCss = h + "px";
+
+  // 尺寸/位置没变就不写内联样式：手机地址栏收起/展开会连续触发 resize，
   // 反复改 canvas 尺寸会让核心重建缓冲，表现为掉帧和音频爆音。
-  if (cv.style.width === w + "px" && cv.style.height === h + "px") return;
-  cv.style.width = w + "px";
-  cv.style.height = h + "px";
+  if (
+    cv.style.width === wCss &&
+    cv.style.height === hCss &&
+    cv.style.left === leftCss &&
+    cv.style.top === topCss
+  ) return;
+  cv.style.width = wCss;
+  cv.style.height = hCss;
+  cv.style.left = leftCss;
+  cv.style.top = topCss;
 }
 
 let fitTimer = 0;
@@ -571,6 +684,9 @@ function scheduleFitCanvas(delay = 150) {
 
 window.addEventListener("resize", () => scheduleFitCanvas(150));
 window.addEventListener("orientationchange", () => setTimeout(fitCanvas, 300));
+// 进入/退出全屏后可用区（刘海、手柄位置）会变，重新量一次
+document.addEventListener("fullscreenchange", () => scheduleFitCanvas(120));
+document.addEventListener("webkitfullscreenchange", () => scheduleFitCanvas(120));
 
 window.EJS_onGameStart = function () {
   state.emulatorReady = true;
