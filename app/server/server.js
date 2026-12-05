@@ -5,7 +5,7 @@
  * 环境变量：
  *   PORT              HTTP 端口（无 SOCKET_PATH 时使用）
  *   SOCKET_PATH       Unix Socket 路径（统一网关，优先）
- *   GATEWAY_PREFIX    网关前缀，默认 /app/RetroToys
+ *   GATEWAY_PREFIX    网关前缀，默认 /app/com-kris-retrotoys
  *   RETRO_ROM_DIRS    冒号分隔的 ROM 根目录
  *   RETRO_DATA_DIR    配置/BIOS 根目录（默认 devdata/data）
  *   RETRO_SAVE_DIR    存档根目录（默认 <DATA_DIR>/saves）
@@ -21,7 +21,7 @@ const { detectSystem, listSystems, getSystem, allExtensions } = require("./syste
 
 const PORT = Number(process.env.PORT || 0);
 const SOCKET_PATH = process.env.SOCKET_PATH || "";
-const GATEWAY_PREFIX = (process.env.GATEWAY_PREFIX || "/app/com.kris.retrotoys").replace(/\/+$/, "");
+const GATEWAY_PREFIX = (process.env.GATEWAY_PREFIX || "/app/com-kris-retrotoys").replace(/\/+$/, "");
 const WWW_DIR = path.resolve(process.env.RETRO_WWW_DIR || path.join(__dirname, "..", "www"));
 const DATA_DIR = path.resolve(process.env.RETRO_DATA_DIR || path.join(__dirname, "..", "..", "devdata", "data"));
 const SAVE_DIR = path.resolve(process.env.RETRO_SAVE_DIR || path.join(DATA_DIR, "saves"));
@@ -796,7 +796,7 @@ async function handle(req, res) {
     return sendError(res, 400, "bad url");
   }
 
-  // 网关入口通常配置为 /app/RetroToys（无尾部斜杠）。页面内使用相对路径
+  // 网关入口通常配置为 /app/com-kris-retrotoys（无尾部斜杠）。页面内使用相对路径
   // （css/style.css、js/app.js），若浏览器地址栏没有尾部斜杠，相对路径会被
   // 解析到 /app/css/...，导致样式与脚本全部 404。这里统一重定向到带斜杠的地址。
   if (GATEWAY_PREFIX && pathname === GATEWAY_PREFIX) {

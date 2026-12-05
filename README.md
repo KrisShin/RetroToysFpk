@@ -3,9 +3,11 @@
 把开源复古模拟器做成飞牛（fnOS）原生应用：**ROM 放 NAS，浏览器 / 飞牛桌面 / 手机 App 打开即玩，存档跟着账号走。**
 
 - 应用名：`RetroToys`
+- 包名（`appname`）：`com.kris.retrotoys`
 - 仓库：<https://github.com/KrisShin/RetroToysFpk>
 - 模拟器内核：[EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) 4.2.3（GPLv3），完全离线内置
-- 接入方式：飞牛统一网关 `/app/RetroToys`，Unix Socket `${TRIM_APPDEST}/app.sock`
+- 接入方式：飞牛统一网关 `/app/com-kris-retrotoys`，Unix Socket `${TRIM_APPDEST}/app.sock`
+- 注意：公开网关路径不能含点号；飞牛会把 `appname` 中的 `.` 归一化为 `-`，因此包名是 `com.kris.retrotoys`，URL 前缀是 `/app/com-kris-retrotoys`
 - 运行权限：`run-as=package`，全程非 root
 - 后端：Node.js（`nodejs_v24`），零 npm 依赖
 
@@ -39,9 +41,9 @@
 
 ## 使用
 
-1. 安装 `RetroToys.fpk` 后，在文件管理器中找到共享目录 `RetroToys/roms`，把 ROM 按机型放进子目录（如 `nes/`、`gba/`、`arcade/`）。
+1. 安装 `com.kris.retrotoys.fpk` 后，在文件管理器中找到共享目录 `com.kris.retrotoys/roms`，把 ROM 按机型放进子目录（如 `nes/`、`gba/`、`arcade/`）。
 2. 打开飞牛桌面上的 **RetroToys** 图标，点击右上角「扫描」。
-3. 选择游戏即可游玩。存档写入共享目录 `RetroToys/saves/{用户ID}/`，不同飞牛账号互相隔离。
+3. 选择游戏即可游玩。存档写入共享目录 `com.kris.retrotoys/saves/{用户ID}/`，不同飞牛账号互相隔离。
 
 BIOS 由管理员在应用内上传到 `${TRIM_PKGVAR}/bios/<system>/`，按必需程度分两类：
 
@@ -87,7 +89,7 @@ app/
   www/emulatorjs/        离线 EmulatorJS 运行时（源码入库；wasm 核心由 build-www.sh 生成）
 cmd/main                 start / stop / status 生命周期脚本
 config/privilege         run-as=package
-config/resource          RetroToys/roms、RetroToys/saves 共享目录
+config/resource          com.kris.retrotoys/roms、com.kris.retrotoys/saves 共享目录
 devdata/                 本地测试数据（已忽略，不随包分发）
 docs/                    方案与实施文档
 tools/build-www.sh       组装离线运行时

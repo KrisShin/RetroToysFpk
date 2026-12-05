@@ -6,7 +6,9 @@ APP_DIR="${TRIM_APPDEST}/server"
 WWW_DIR="${TRIM_APPDEST}/www"
 DATA_DIR="${TRIM_PKGVAR}"
 SOCKET_PATH="${TRIM_APPDEST}/app.sock"
-GATEWAY_PREFIX="/app/com.kris.retrotoys"
+# 公开网关路径必须是不含点号的 URL 安全名称：飞牛按 appname 把 "." 归一化为 "-"。
+# 包名仍是 com.kris.retrotoys，但公开路径使用 /app/com-kris-retrotoys。
+GATEWAY_PREFIX="/app/com-kris-retrotoys"
 
 LOG_FILE="${TRIM_PKGVAR}/info.log"
 PID_FILE="${TRIM_PKGVAR}/app.pid"

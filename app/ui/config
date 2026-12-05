@@ -5,9 +5,9 @@
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "",
-      "gatewayPrefix": "/app/com.kris.retrotoys",
+      "gatewayPrefix": "/app/com-kris-retrotoys",
       "gatewaySocket": "app.sock",
-      "url": "/app/com.kris.retrotoys/",
+      "url": "/app/com-kris-retrotoys/",
       "allUsers": true,
       "feature": {
         "app": {

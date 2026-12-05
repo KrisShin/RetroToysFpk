@@ -93,7 +93,7 @@ find app/www/emulatorjs/cores -name '*.data' | wc -l   # 100
 tools/package.sh --nosign
 ```
 
-产物：仓库根目录 `RetroToys.fpk`，可直接在已开启开发者模式的测试设备上安装。
+产物：仓库根目录 `com.kris.retrotoys.fpk`，可直接在已开启开发者模式的测试设备上安装。
 
 ### 3.2 正式签名包
 
@@ -120,21 +120,21 @@ tools/package.sh
 cd /path/to/RetroToysFpk
 
 PORT=8080 \
-GATEWAY_PREFIX=/app/RetroToys \
+GATEWAY_PREFIX=/app/com-kris-retrotoys \
 RETRO_ROM_DIRS="$PWD/devdata/roms" \
 RETRO_DATA_DIR="$PWD/devdata/data" \
 RETRO_WWW_DIR="$PWD/app/www" \
 node app/server/server.js
 ```
 
-浏览器打开：<http://127.0.0.1:8080/app/RetroToys/>
+浏览器打开：<http://127.0.0.1:8080/app/com-kris-retrotoys/>
 
 五个环境变量的作用：
 
 | 变量 | 示例 | 说明 |
 |---|---|---|
 | `PORT` | `8080` | HTTP 监听端口；未设置 `SOCKET_PATH` 时生效（默认 3000） |
-| `GATEWAY_PREFIX` | `/app/RetroToys` | 网关路径前缀，默认 `/app/RetroToys`；请求会按此前缀剥离后再路由 |
+| `GATEWAY_PREFIX` | `/app/com-kris-retrotoys` | 网关路径前缀，默认 `/app/com-kris-retrotoys`；请求会按此前缀剥离后再路由 |
 | `RETRO_ROM_DIRS` | `$PWD/devdata/roms` | ROM 根目录，多个目录用 `:` 分隔 |
 | `RETRO_DATA_DIR` | `$PWD/devdata/data` | 配置 / BIOS 根目录，默认 `devdata/data` |
 | `RETRO_WWW_DIR` | `$PWD/app/www` | 前端静态资源目录，默认 `app/www` |

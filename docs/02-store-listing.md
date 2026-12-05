@@ -10,6 +10,7 @@
 | 字段 | 内容 |
 |---|---|
 | 应用名 | RetroToys |
+| 包名（`appname`） | `com.kris.retrotoys`（公开网关路径 `/app/com-kris-retrotoys`） |
 | 版本 | 1.0.0 |
 | 分类 | 娱乐 / 游戏（以开发者中心可选分类为准） |
 | 支持平台 | 全部（`platform=all`） |
@@ -30,8 +31,8 @@ RetroToys 是一个运行在飞牛 NAS 上的复古游戏站。它把开源模�
 **主要功能**
 
 - 24 种轻量机型：FC/NES、SFC/SNES、GB/GBC/GBA、MD/32X/Master System/Game Gear/Mega CD、街机（CPS1/CPS2/FBNeo）、PC Engine、Neo Geo Pocket、WonderSwan、Atari 2600/5200/7800/Lynx、Virtual Boy、ColecoVision、Amiga、C64、CPC、ZX Spectrum。
-- ROM 直接放在共享目录 `RetroToys/roms`，按机型分子目录即可；应用内一键扫描、搜索、排序、收藏。
-- 存档写入 `RetroToys/saves/{用户ID}/`，不同飞牛账号互相隔离；支持 SRAM 自动存档与 5 个即时存档位。
+- ROM 直接放在共享目录 `com.kris.retrotoys/roms`，按机型分子目录即可；应用内一键扫描、搜索、排序、收藏。
+- 存档写入 `com.kris.retrotoys/saves/{用户ID}/`，不同飞牛账号互相隔离；支持 SRAM 自动存档与 5 个即时存档位。
 - 完全离线：模拟器、核心、中文语言包全部随包分发，不访问 CDN，不加载外链封面。
 - 支持桌面窗口、浏览器与飞牛手机 App；适配手柄与触摸虚拟按键。
 
@@ -77,7 +78,7 @@ PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型不在�
 ## 7. 审核说明（提交给审核员）
 
 1. 安装后确认依赖 `nodejs_v24` 已自动安装。
-2. 在文件管理器打开共享目录 `RetroToys/roms`，放入一个自备的测试 ROM（如 `nes/` 下的 `.nes` 文件）。
+2. 在文件管理器打开共享目录 `com.kris.retrotoys/roms`，放入一个自备的测试 ROM（如 `nes/` 下的 `.nes` 文件）。
 3. 打开桌面图标 RetroToys，点击右上角「扫描」，游戏出现在列表中。
 4. 点击游戏进入播放页，确认画面与声音正常；使用工具栏保存 / 读取即时存档。
 5. 换另一个飞牛账号登录，确认看不到上一个账号的存档。
@@ -85,7 +86,7 @@ PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型不在�
 
 技术说明：
 
-- 后端为 Node.js 零依赖服务，仅监听 `${TRIM_APPDEST}/app.sock`，由飞牛统一网关转发 `/app/RetroToys`。
+- 后端为 Node.js 零依赖服务，仅监听 `${TRIM_APPDEST}/app.sock`，由飞牛统一网关转发 `/app/com-kris-retrotoys`。
 - 用户身份只读取网关注入的 `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin`，不信任客户端参数。
 - 无 ROM、BIOS、游戏封面随包分发；应用不提供任何下载源。
 
@@ -93,7 +94,7 @@ PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型不在�
 
 - 不收集、不上传任何用户数据，无统计、无遥测、无第三方 SDK。
 - 运行时不发起外部网络请求；封面仅读取 ROM 同目录或 `boxart/` 下的本地图片。
-- 存档与用户配置仅保存在本机 NAS：共享目录 `RetroToys/saves/` 与 `${TRIM_PKGVAR}`。
+- 存档与用户配置仅保存在本机 NAS：共享目录 `com.kris.retrotoys/saves/` 与 `${TRIM_PKGVAR}`。
 - 卸载应用不会自动删除共享目录中的 ROM 与存档，需用户自行清理。
 
 ## 9. 上架前检查清单

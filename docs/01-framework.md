@@ -10,7 +10,7 @@
 | 项 | 状态 | 备注 |
 |---|---|---|
 | 开发者账号 | ✅ 已注册并激活 | |
-| 开发者中心创建应用 | ✅ 已创建 | `appname = RetroToys`、网关路径 `/app/RetroToys`、入口 ID `RetroToys.Application` |
+| 开发者中心创建应用 | ✅ 已创建 | `appname = com.kris.retrotoys`、公开网关路径 `/app/com-kris-retrotoys`、入口 ID `com.kris.retrotoys.Application` |
 | 本机注册为测试设备 | ✅ 已完成 | 可安装 `--nosign` 本地包 |
 | 开发者证书 | ✅ 已导入 | `.secrets/developer.{key,crt}`，有效期至 2027-12-04；`tools/package.sh` 默认签名 |
 | fnOS 版本 | ✅ 1.2.1202 | 满足统一网关与 App 容器要求 |
@@ -57,7 +57,7 @@
 ### 1.3 差异化
 
 1. 完全离线：EmulatorJS、核心、中文语言包全部打进 fpk，不依赖 CDN。
-2. 原生共享目录：ROM 直接放 `RetroToys/roms`，无需在应用内逐目录授权。
+2. 原生共享目录：ROM 直接放 `com.kris.retrotoys/roms`，无需在应用内逐目录授权。
 3. 存档跟账号走：网关注入 uid，`saves/{uid}/` 一人一份，NAS 持久化。
 4. 手机可用：离线运行时 + 横竖屏自适应 + 手柄支持。
 
@@ -86,7 +86,7 @@
 │  ├ index.html  游戏库（封面墙 + 机型筛选）    │
 │  └ play.html   播放页（EmulatorJS 画布）      │
 └──────────────┬──────────────────────────────┘
-               │ HTTP，/app/RetroToys/*
+               │ HTTP，/app/com-kris-retrotoys/*
 ┌──────────────▼──────────────────────────────┐
 │ 飞牛统一网关（校验登录态，注入用户 Header）    │
 └──────────────┬──────────────────────────────┘
@@ -118,14 +118,16 @@
 
 | # | 集成点 | 实现 |
 |---|---|---|
-| 4.1 | 桌面入口 | `app/ui/config`：`type=iframe`、`gatewayPrefix=/app/RetroToys`、`gatewaySocket=app.sock`、`url=/app/RetroToys`、`allUsers=true` |
+| 4.1 | 桌面入口 | `app/ui/config`：`type=iframe`、`gatewayPrefix=/app/com-kris-retrotoys`、`gatewaySocket=app.sock`、`url=/app/com-kris-retrotoys/`、`allUsers=true` |
 | 4.2 | 手机端容器 | `feature.app`：`navigationStyle=default`、白字、`navigationBarBackgroundColor=0d1017`、`backgroundColor=0d1017`、`pageOrientation=auto`、`desktopMode=auto` |
 | 4.3 | 用户身份 | 只读网关 Header `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin`；缺失时 401，不降级为本地管理员 |
-| 4.4 | ROM 目录 | `config/resource` 声明 `RetroToys/roms`、`RetroToys/saves`；`disable_authorization_path=true`，不使用 SDK 目录选择器 |
+| 4.4 | ROM 目录 | `config/resource` 声明 `com.kris.retrotoys/roms`、`com.kris.retrotoys/saves`；`disable_authorization_path=true`，不使用 SDK 目录选择器 |
 | 4.5 | 运行权限 | `config/privilege`：`run-as=package` |
 | 4.6 | 运行时 | `install_dep_apps=nodejs_v24`；`cmd/main` 将 `/var/apps/nodejs_v24/target/bin` 置于 PATH 首位 |
 | 4.7 | 生命周期 | `cmd/main` 处理 start / stop / status；等待 Socket 最多 15 秒；失败写入 `$TRIM_TEMP_LOGFILE` 并非零退出；status 未运行 `exit 3` |
-| 4.8 | 网关路由 | 服务端兼容带 `/app/RetroToys` 前缀与不带前缀两种请求 |
+| 4.8 | 网关路由 | 服务端兼容带 `/app/com-kris-retrotoys` 前缀与不带前缀两种请求 |
+
+> **公开网关路径不能含点号。** 包名（`manifest` 的 `appname`）可以是 `com.kris.retrotoys`，但飞牛会把 appname 中的 `.` 归一化为 `-` 作为公开路径（SAC 条目的 `url.fnDomain` 同样是 `com-kris-retrotoys`）。`gatewayPrefix` 必须写成归一化后的 `/app/com-kris-retrotoys`：若直接写 `/app/com.kris.retrotoys`，应用中心不会把 `gatewayPrefix` / `gatewaySocket` 写入 SAC 条目，统一网关找不到 upstream，打开应用只会得到 9 字节的纯文本 `not found`（表现为黑屏 + 左上角 notfound）。
 
 > 本期不注册文件打开方式，不申请 `trim.file.userAccess`，因此 `disable_authorization_path=true`。
 
@@ -134,8 +136,8 @@
 ## 5. 数据模型与存储
 
 ```text
-${TRIM_DATA_SHARE_PATHS[0]}    RetroToys/roms      ← 用户放 ROM
-${TRIM_DATA_SHARE_PATHS[1]}    RetroToys/saves     ← 存档（用户可见）
+${TRIM_DATA_SHARE_PATHS[0]}    com.kris.retrotoys/roms      ← 用户放 ROM
+${TRIM_DATA_SHARE_PATHS[1]}    com.kris.retrotoys/saves     ← 存档（用户可见）
 ${TRIM_PKGVAR}/
     ├ config/{uid}/favorites.json
     ├ config/{uid}/settings.json

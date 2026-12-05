@@ -11,7 +11,7 @@ const API = (() => {
   if (el) {
     try {
       const p = new URL(el.getAttribute("href"), location.href).pathname.replace(/\/+$/, "");
-      if (p) return p; // 例如 /app/RetroToys
+      if (p) return p; // 例如 /app/com-kris-retrotoys
     } catch {}
   }
   // 没有 <base> 时回退到从当前路径推导
