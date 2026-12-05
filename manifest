@@ -1,5 +1,5 @@
 appname               = com.kris.retrotoys
-version               = 1.1.0
+version               = 1.1.1
 display_name          = RetroToys
 desc                  = 在飞牛 NAS 上用浏览器玩复古游戏：ROM 放在共享目录，存档按用户保存到 NAS。支持 24 种轻量机型，不内置 ROM 与 BIOS。
 platform              = all

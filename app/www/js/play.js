@@ -93,6 +93,183 @@ document.addEventListener("focusin", (e) => {
   }
 }, true);
 
+// ---------------------------------------------------------------- 触摸兼容事件兜底
+
+/*
+ * 手机浏览器 / WebView 在触摸之后会补发一套「兼容鼠标事件」
+ * （mousemove / mousedown / mouseup / click）。EmulatorJS 的底部菜单栏
+ * 恰好把 mousemove 当桌面鼠标手势用：只要指针位于屏幕底部
+ * （y ≥ 视口高 - 菜单高 - 30）或正在向下移动，就显示菜单。
+ *
+ * 于是竖屏游玩时拖动画面、点画面下方的黑色留白，菜单会自己弹出来压在
+ * 游戏画面和虚拟手柄上。下一次按虚拟手柄就可能点到菜单里的音量条
+ * （全屏内 input 聚焦会触发系统「检测到你在输入，是否退出全屏」提示），
+ * 或者直接点到「退出全屏」按钮 —— 用户看到的分别是「输入提示」、
+ * 「菜单自己弹出来」和「移动画面偶尔退出全屏」。
+ *
+ * 处理分三层，都不改 emulatorjs/**：
+ *  1. 摘掉 EJS 挂在 #game 上的 mousemove 自动弹菜单监听（触屏设备）；
+ *  2. 在 #game 捕获阶段吞掉触摸派生的 mousemove/click，
+ *     但放行菜单、设置面板、弹窗、编辑器等真正可点的控件；
+ *  3. EJS 音量条在触屏上禁止原生聚焦，改为自己按坐标拖动。
+ *
+ * 只有「游戏已启动」后才安装：EJS 的开始按钮也是一个 div，
+ * 靠兼容 click 启动，不能提前把它的 click 吞掉。
+ */
+const RT_GHOST_UI_ALLOW = [
+  ".ejs_menu_bar",
+  ".ejs_settings_parent",
+  ".ejs_context_menu",
+  ".ejs_cheat_parent",
+  ".ejs_popup_container",
+  ".ejs_popup_box",
+  ".pad-editor",
+  "button",
+  "input",
+  "select",
+  "textarea",
+  "a",
+  "[role=button]",
+  "[role=slider]",
+  "[contenteditable]",
+].join(",");
+
+let rtLastTouchAt = 0;
+
+function rtTouchCapable() {
+  try {
+    return navigator.maxTouchPoints > 0 || matchMedia("(pointer: coarse)").matches;
+  } catch {
+    return false;
+  }
+}
+
+/** 兼容鼠标事件是否由触摸派生。WebView 不一定带 sourceCapabilities，用触摸时间兜底。 */
+function rtIsGhostMouse(e) {
+  const sc = e.sourceCapabilities;
+  if (sc && sc.firesTouchEvents === true) return true;
+  return performance.now() - rtLastTouchAt < 1200;
+}
+
+function rtInstallTouchGuards() {
+  // 开始按钮也是 #game 里的 div、靠兼容 click 启动，启动前绝不能拦 click
+  if (!window.EJS_emulator?.started) return;
+  const host = $("#game");
+  if (!host || host.dataset.rtTouchGuards === "1") return;
+  host.dataset.rtTouchGuards = "1";
+  const markTouch = () => {
+    rtLastTouchAt = performance.now();
+  };
+  for (const name of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
+    host.addEventListener(name, markTouch, { capture: true, passive: true });
+  }
+  const swallowGhost = (e) => {
+    if (!rtIsGhostMouse(e)) return;
+    const t = e.target;
+    if (t && t.closest && t.closest(RT_GHOST_UI_ALLOW)) return;
+    // 必须在捕获阶段同时挡住 EJS 挂在 #game 上的 mousemove/click 监听
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  };
+  host.addEventListener("mousemove", swallowGhost, true);
+  host.addEventListener("click", swallowGhost, true);
+}
+
+/** 摘掉 EJS 的「鼠标贴近底部/向下移动就弹菜单」监听。 */
+function rtDisarmMenuAutoShow() {
+  const emu = window.EJS_emulator;
+  const data = emu && emu.menu && emu.menu.mousemoveListener;
+  if (!data) return;
+  try {
+    emu.removeEventListener(data);
+  } catch {}
+  try {
+    emu.menu.mousemoveListener = null;
+  } catch {}
+}
+
+/** 触屏上禁用 EJS 音量条的原生聚焦/拖动，自己按坐标驱动。 */
+function rtHardenVolumeSlider() {
+  const slider = document.querySelector('.ejs_volume_parent input[type="range"]');
+  if (!slider || slider.dataset.rtTouchNoFocus === "1") return;
+  slider.dataset.rtTouchNoFocus = "1";
+  slider.tabIndex = -1;
+  slider.style.touchAction = "none";
+  let dragging = false;
+  let pointerId = null;
+  const setFromX = (clientX) => {
+    const r = slider.getBoundingClientRect();
+    if (!r.width) return;
+    const min = Number(slider.min || 0);
+    const max = Number(slider.max || 1);
+    const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+    slider.value = String(min + (max - min) * ratio);
+    // EJS 监听 mousemove/change，5ms 后自己读取 value 并应用音量
+    slider.dispatchEvent(new Event("mousemove", { bubbles: true }));
+  };
+  const finish = () => {
+    if (!dragging) return;
+    dragging = false;
+    try {
+      if (pointerId != null) slider.releasePointerCapture(pointerId);
+    } catch {}
+    pointerId = null;
+    slider.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  slider.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse") return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragging = true;
+    pointerId = e.pointerId;
+    try {
+      slider.setPointerCapture(pointerId);
+    } catch {}
+    setFromX(e.clientX);
+  }, true);
+  slider.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    e.preventDefault();
+    setFromX(e.clientX);
+  }, true);
+  slider.addEventListener("pointerup", finish, true);
+  slider.addEventListener("pointercancel", finish, true);
+  slider.addEventListener("lostpointercapture", finish, true);
+  // 不支持 Pointer Events 的旧 WebView 走 touch
+  slider.addEventListener("touchstart", (e) => {
+    const t = e.touches[0];
+    if (!t) return;
+    e.preventDefault();
+    dragging = true;
+    setFromX(t.clientX);
+  }, { capture: true, passive: false });
+  slider.addEventListener("touchmove", (e) => {
+    if (!dragging) return;
+    const t = e.touches[0];
+    if (!t) return;
+    e.preventDefault();
+    setFromX(t.clientX);
+  }, { capture: true, passive: false });
+  slider.addEventListener("touchend", (e) => {
+    e.preventDefault();
+    finish();
+  }, { capture: true, passive: false });
+  slider.addEventListener("touchcancel", finish, { capture: true, passive: false });
+  // 只剩兼容鼠标事件的老 WebView：至少别让它拿到焦点
+  slider.addEventListener("mousedown", (e) => {
+    if (!rtIsGhostMouse(e)) return;
+    e.preventDefault();
+    if (Number.isFinite(e.clientX)) setFromX(e.clientX);
+  }, true);
+}
+
+function rtHardenTouchInput() {
+  if (!rtTouchCapable()) return; // 桌面鼠标保留 EJS 原生手势
+  rtInstallTouchGuards();
+  rtDisarmMenuAutoShow();
+  rtHardenVolumeSlider();
+}
+
 function fmtTime(ms) {
   if (!ms) return "-";
   const d = new Date(ms);
@@ -1362,6 +1539,15 @@ window.EJS_onGameStart = function () {
   setTimeout(applyPendingLoad, 150);
   // 菜单栏这时已经建好，补一次注入（正常由 MutationObserver 抢先）
   injectMenuPadButton();
+  // 拦住触摸补发的兼容鼠标事件，避免 EJS 菜单被手势误开
+  rtHardenTouchInput();
+  setTimeout(() => {
+    // 菜单监听可能被 EJS 在设置变更时重建，再补一次
+    if (rtTouchCapable()) {
+      rtDisarmMenuAutoShow();
+      rtHardenVolumeSlider();
+    }
+  }, 1000);
   // 给 core 一点点时间创建 / 恢复音频上下文，再做兜底检查
   setTimeout(ensureAudio, 300);
   fitCanvas();
