@@ -33,6 +33,9 @@ const state = {
   core: "",
   autoSaveTimer: null,
   emulatorReady: false,
+  // 启动时的存档检测结果与用户选择（见 askLoadSave / applyPendingLoad）
+  pendingLoad: null,
+  loadOnStart: false,
 };
 
 function api(p) {
@@ -76,6 +79,124 @@ function fmtTime(ms) {
   const d = new Date(ms);
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// ---------------------------------------------------------------- 启动存档检测
+
+/** ROM 缓存默认开启；在 localStorage 里设 "off" 可退回「每次重新下载」。 */
+function romCacheEnabled() {
+  try {
+    return localStorage.getItem("retrotoys.romCache") !== "off";
+  } catch {
+    return true;
+  }
+}
+
+/** 从 saves 里挑最新的一条（SRAM 与即时存档一起比较 updatedAt）。 */
+function pickLatestSave(saves) {
+  let best = null;
+  const consider = (item, kind) => {
+    if (!item || !Number.isFinite(item.updatedAt)) return;
+    if (!best || item.updatedAt > best.updatedAt) {
+      best = {
+        kind,
+        slot: kind === "sram" ? "auto" : item.slot,
+        updatedAt: item.updatedAt,
+      };
+    }
+  };
+  if (saves) {
+    consider(saves.sram, "sram");
+    for (const st of saves.states || []) consider(st, "state");
+  }
+  return best;
+}
+
+function saveLabel(pending) {
+  if (pending.kind === "sram") return "游戏内存档";
+  return pending.slot === "quick" ? "快速存档" : `存档位 ${pending.slot}`;
+}
+
+/**
+ * 在加载 EmulatorJS 之前询问是否加载 NAS 上的存档。
+ * 用自定义弹窗而不是原生 confirm()：手机 WebView 上原生对话框体验差，
+ * 而且部分环境会屏蔽。选择结果只影响开始游戏后的一次性加载。
+ */
+function askLoadSave(pending) {
+  return new Promise((resolve) => {
+    const mask = document.createElement("div");
+    mask.id = "save-prompt";
+    mask.className = "save-prompt";
+
+    const card = document.createElement("div");
+    card.className = "save-prompt-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-labelledby", "save-prompt-title");
+
+    const title = document.createElement("h2");
+    title.id = "save-prompt-title";
+    title.textContent = "检测到存档";
+
+    const desc = document.createElement("p");
+    const name = state.game?.name || "该游戏";
+    desc.textContent =
+      `《${name}》在 ${fmtTime(pending.updatedAt)} 有${saveLabel(pending)}，` +
+      "是否加载并继续游戏？";
+
+    const actions = document.createElement("div");
+    actions.className = "save-prompt-actions";
+
+    const noBtn = document.createElement("button");
+    noBtn.type = "button";
+    noBtn.className = "btn";
+    noBtn.textContent = "从头开始";
+
+    const yesBtn = document.createElement("button");
+    yesBtn.type = "button";
+    yesBtn.className = "btn primary";
+    yesBtn.textContent = "加载并继续";
+
+    const decide = (yes) => {
+      mask.remove();
+      if (yes) toast("将在开始游戏后加载存档");
+      resolve(yes);
+    };
+    noBtn.addEventListener("click", () => decide(false));
+    yesBtn.addEventListener("click", () => decide(true));
+
+    actions.append(noBtn, yesBtn);
+    card.append(title, desc, actions);
+    mask.appendChild(card);
+    document.body.appendChild(mask);
+    yesBtn.focus();
+  });
+}
+
+/**
+ * 用户选择「加载并继续」后，在核心完全启动（gameManager 就绪）时执行一次。
+ * 只处理启动时的一次性加载；顶栏/菜单里的手动存读档不受影响。
+ */
+async function applyPendingLoad() {
+  const pending = state.pendingLoad;
+  if (!state.loadOnStart || !pending) return;
+  state.loadOnStart = false; // 一次性，避免任何重复触发
+  const gm = window.EJS_emulator?.gameManager;
+  if (!gm) return;
+  try {
+    if (pending.kind === "state") {
+      const data = await downloadState(pending.slot);
+      gm.loadState(data);
+    } else {
+      const data = await downloadSram();
+      if (!data || !data.length) throw new Error("存档为空");
+      gm.FS.writeFile(gm.getSaveFilePath(), data);
+      gm.loadSaveFiles();
+    }
+    toast("已加载存档，继续游戏");
+  } catch (err) {
+    toast("加载存档失败：" + err.message);
+  }
 }
 
 // ---------------------------------------------------------------- 存档 UI
@@ -880,6 +1001,8 @@ window.EJS_onGameStart = function () {
   state.emulatorReady = true;
   startAutoSave();
   hideStartHint();
+  // gameManager 此时已就绪；稍等核心完成首帧初始化再灌入 NAS 存档。
+  setTimeout(applyPendingLoad, 150);
   // 菜单栏这时已经建好，补一次注入（正常由 MutationObserver 抢先）
   injectMenuPadButton();
   // 给 core 一点点时间创建 / 恢复音频上下文，再做兜底检查
@@ -942,6 +1065,11 @@ async function boot() {
   state.system = detail.system;
   state.saves = detail.saves;
 
+  // ROM 缓存的版本键由服务端实时 stat 得出；旧服务端没有该字段时强制关闭，
+  // 否则 EJS 会把所有游戏共用 "rom" 这个缓存键，可能串档。
+  const romVersion = state.game.romVersion || "";
+  const wantRomCache = romCacheEnabled() && !!romVersion;
+
   const wanted = params.get("core");
   const cores = (state.system && state.system.cores) || [];
   state.core = cores.includes(wanted) ? wanted : state.game.core || cores[0];
@@ -951,6 +1079,19 @@ async function boot() {
   $("#game-sub").textContent = `${state.system ? state.system.label : state.game.system} · ${state.core}`;
   buildCoreSelect();
   renderSaves();
+
+  // 启动时检测 NAS 存档：有就询问是否加载并继续。用户在加载 EmulatorJS
+  // 期间就能作答，选择结果等 EJS_onGameStart（gameManager 就绪）后执行。
+  state.pendingLoad = pickLatestSave(state.saves);
+  state.loadOnStart = false;
+  if (state.pendingLoad) {
+    askLoadSave(state.pendingLoad).then((yes) => {
+      state.loadOnStart = yes;
+      // 用户思考时间可能比加载核心还长：若此时游戏已经启动，
+      // EJS_onGameStart 里的那次调用已经错过了，这里补一次。
+      if (yes && state.emulatorReady) applyPendingLoad();
+    });
+  }
 
   // BIOS（可选）
   let biosUrl;
@@ -966,7 +1107,12 @@ async function boot() {
   window.EJS_player = "#game";
   window.EJS_core = state.core;
   window.EJS_gameName = state.game.name;
-  window.EJS_gameUrl = api(`/api/games/${gameId}/rom`);
+  // 版本化 URL：同一游戏的同一 ROM 版本 URL 恒定，EJS 据此做 IndexedDB 缓存键，
+  // 版本（size+mtime）变化时自然未命中；gameId 必须带上，批量拷贝的 ROM 常出现
+  // 大小与 mtime 完全相同，只拼版本仍会串档。
+  window.EJS_gameUrl =
+    api(`/api/games/${gameId}/rom`) +
+    (romVersion ? `?v=${encodeURIComponent(gameId)}-${romVersion}` : "");
   window.EJS_pathtodata = "emulatorjs/";
   window.EJS_language = "zh-CN";
   // 关键：不要自动启动。自动启动发生在页面加载时，浏览器还没有任何用户手势，
@@ -974,7 +1120,11 @@ async function boot() {
   // 交给 EmulatorJS 的「开始游戏」按钮，由用户点击产生手势。
   window.EJS_startOnLoaded = false;
   window.EJS_startButtonName = "开始游戏";
-  window.EJS_disableDatabases = true;
+  // 开启 EJS 的 IndexedDB 缓存（ROM/核心），省掉低带宽下的重复下载；
+  // 版本键不可用时（旧服务端）退回原来的「不缓存」。EJS_CacheLimit 是
+  // 单文件上限，不是总量：排除 300–700 MB 的 PS1 镜像，避免塞满手机存储。
+  window.EJS_disableDatabases = !wantRomCache;
+  window.EJS_CacheLimit = wantRomCache ? 64 * 1024 * 1024 : 0;
   window.EJS_disableLocalStorage = false;
   window.EJS_defaultOptions = { "save-state-location": "browser" };
   // 手机（触屏）上给 mGBA 开自动跳帧：CPU 跟不上时丢渲染帧保音频，

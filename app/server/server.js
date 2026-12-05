@@ -512,8 +512,16 @@ route("GET", "/api/games/:id", async (req, res, params) => {
   const user = currentUser(req);
   const sys = getSystem(game.system);
   const saves = await listSaves(user, game.id);
+  // 实时 stat ROM：不能用扫描快照的 size/mtime，否则用户直接替换同名 ROM
+  // 而没重新扫描时，前端缓存的版本号不会变，会继续加载旧内容。
+  // 公式必须与 /api/games/:id/rom 的 ETag 一致（size-mtime，均十六进制）。
+  const romAbs = romPathOf(game);
+  const romStat = romAbs ? await fsp.stat(romAbs).catch(() => null) : null;
+  const romVersion = romStat && romStat.isFile()
+    ? `${romStat.size.toString(16)}-${Math.floor(romStat.mtimeMs).toString(16)}`
+    : "";
   sendJSON(res, 200, {
-    game: publicGame(game),
+    game: Object.assign(publicGame(game), { romVersion }),
     system: sys,
     saves,
   });
@@ -531,7 +539,17 @@ route("GET", "/api/games/:id/rom", async (req, res, params) => {
   // 半分钟以上。这里给 ROM 加 ETag + 强制重验证：浏览器把文件缓存住，
   // 之后每次打开只发一个很小的条件请求，未改动就返回 304，几乎不耗流量。
   const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
-  const cacheControl = "private, max-age=0, must-revalidate";
+  // 前端把 `<gameId>-<romVersion>` 拼进 query。版本与当前文件一致时说明这个
+  // URL 的响应内容永不变化，可以交给浏览器长期缓存（配合 EJS 的 IndexedDB
+  // 缓存做第二层兜底）；否则保持强制重验证。网关前缀剥离只改 pathname，
+  // query 会保留，所以这里直接从 req.url 取 v。
+  let romQueryVersion = "";
+  try {
+    romQueryVersion = new URL(req.url, "http://localhost").searchParams.get("v") || "";
+  } catch {}
+  const cacheControl = romQueryVersion.endsWith("-" + etag.slice(1, -1))
+    ? "private, max-age=31536000, immutable"
+    : "private, max-age=0, must-revalidate";
   if (req.headers["if-none-match"] === etag) {
     res.writeHead(304, { ETag: etag, "Cache-Control": cacheControl });
     return res.end();
