@@ -330,6 +330,35 @@ const PAD_ITEMS = [
 function padLayoutKey() {
   return "retrotoys.pad." + (state.system?.key || state.core || "default");
 }
+// 画面微调跟系统走、不跟 core 走：同一台机器换个核心，屏幕尺寸不该跳回默认
+function canvasAdjustKey() {
+  return "retrotoys.canvas." + (state.system?.key || state.core || "default");
+}
+const CANVAS_SCALE_MIN = 0.5;
+const CANVAS_SCALE_MAX = 1;
+
+/** 读取画面微调；字段缺失/损坏时回退自动值，scale 限制在滑杆范围内。 */
+function loadCanvasAdjust() {
+  let v = null;
+  try {
+    v = JSON.parse(localStorage.getItem(canvasAdjustKey()) || "null");
+  } catch {}
+  const scale = Number(v?.scale);
+  const dx = Number(v?.dx);
+  const dy = Number(v?.dy);
+  return {
+    scale: Number.isFinite(scale)
+      ? Math.min(Math.max(scale, CANVAS_SCALE_MIN), CANVAS_SCALE_MAX)
+      : 1,
+    dx: Number.isFinite(dx) ? dx : 0,
+    dy: Number.isFinite(dy) ? dy : 0,
+  };
+}
+function saveCanvasAdjust(v) {
+  try {
+    localStorage.setItem(canvasAdjustKey(), JSON.stringify(v));
+  } catch {}
+}
 function loadPadLayout() {
   try {
     return JSON.parse(localStorage.getItem(padLayoutKey()) || "{}") || {};
@@ -375,6 +404,9 @@ function applyPadLayout() {
 
 let padEdit = null;
 let padDrag = null;
+let canvasDrag = null;
+// 拖动画面时先写这里，避免每一帧 pointermove 都同步落 localStorage
+let canvasAdjustDraft = null;
 
 function findPadItem(target) {
   if (!target || !target.closest) return null;
@@ -403,27 +435,66 @@ function onPadPointerDown(e) {
   if (!padEdit) return;
   if (e.target.closest && e.target.closest(".pad-editor")) return;
   const hit = findPadItem(e.target);
-  if (!hit) return;
+  if (hit) {
+    e.preventDefault();
+    e.stopPropagation();
+    padEdit.selected = hit.item.sel;
+    syncPadSelection();
+    const layout = loadPadLayout();
+    const cfg = Object.assign({ dx: 0, dy: 0, scale: 1 }, layout[hit.item.sel] || {});
+    padEdit.range.value = String(cfg.scale);
+    padDrag = {
+      sel: hit.item.sel,
+      sx: e.clientX,
+      sy: e.clientY,
+      baseDx: cfg.dx,
+      baseDy: cfg.dy,
+      dx: cfg.dx,
+      dy: cfg.dy,
+      scale: cfg.scale,
+    };
+    return;
+  }
+  // 没命中任何手柄按键，才把按下位置当成「拖画面」；手柄优先级更高。
+  const cv = e.target.closest && e.target.closest("#game canvas");
+  if (!cv) return;
   e.preventDefault();
   e.stopPropagation();
-  padEdit.selected = hit.item.sel;
-  syncPadSelection();
-  const layout = loadPadLayout();
-  const cfg = Object.assign({ dx: 0, dy: 0, scale: 1 }, layout[hit.item.sel] || {});
-  padEdit.range.value = String(cfg.scale);
-  padDrag = {
-    sel: hit.item.sel,
+  const adj = loadCanvasAdjust();
+  // 以当前实际显示位置为基准，避免上次被夹紧后拖动要「空走」一段
+  if (lastCanvasFit) {
+    adj.dx = lastCanvasFit.cx - lastCanvasFit.autoCx;
+    adj.dy = lastCanvasFit.cy - lastCanvasFit.autoCy;
+  }
+  canvasDrag = {
+    el: cv,
     sx: e.clientX,
     sy: e.clientY,
-    baseDx: cfg.dx,
-    baseDy: cfg.dy,
-    dx: cfg.dx,
-    dy: cfg.dy,
-    scale: cfg.scale,
+    baseDx: adj.dx,
+    baseDy: adj.dy,
+    dx: adj.dx,
+    dy: adj.dy,
+    scale: adj.scale,
   };
+  canvasAdjustDraft = { scale: adj.scale, dx: adj.dx, dy: adj.dy };
+  cv.classList.add("canvas-dragging");
+  padEdit.selected = null;
+  syncPadSelection();
 }
 
 function onPadPointerMove(e) {
+  if (canvasDrag) {
+    e.preventDefault();
+    canvasDrag.dx = canvasDrag.baseDx + (e.clientX - canvasDrag.sx);
+    canvasDrag.dy = canvasDrag.baseDy + (e.clientY - canvasDrag.sy);
+    canvasAdjustDraft = {
+      scale: canvasDrag.scale,
+      dx: canvasDrag.dx,
+      dy: canvasDrag.dy,
+    };
+    fitCanvas();
+    return;
+  }
   if (!padDrag) return;
   e.preventDefault();
   padDrag.dx = padDrag.baseDx + (e.clientX - padDrag.sx);
@@ -432,6 +503,26 @@ function onPadPointerMove(e) {
 }
 
 function onPadPointerUp() {
+  if (canvasDrag) {
+    canvasDrag.el?.classList.remove("canvas-dragging");
+    const drag = canvasDrag;
+    canvasDrag = null;
+    // 先按 draft 重算一次，让 lastCanvasFit 记下夹紧后的真实中心；
+    // 持久化有效位移而不是手指的原始位移，换窗口尺寸时就不会把画面带出界。
+    fitCanvas();
+    const adj = loadCanvasAdjust();
+    if (lastCanvasFit) {
+      adj.dx = lastCanvasFit.cx - lastCanvasFit.autoCx;
+      adj.dy = lastCanvasFit.cy - lastCanvasFit.autoCy;
+    } else {
+      adj.dx = drag.dx;
+      adj.dy = drag.dy;
+    }
+    saveCanvasAdjust(adj);
+    canvasAdjustDraft = null;
+    fitCanvas();
+    return;
+  }
   if (!padDrag) return;
   const layout = loadPadLayout();
   layout[padDrag.sel] = { dx: padDrag.dx, dy: padDrag.dy, scale: padDrag.scale };
@@ -454,22 +545,34 @@ function openPadEditor() {
   box.id = "pad-editor";
   box.className = "pad-editor";
   box.innerHTML =
-    '<span class="tip">拖动按钮调整位置</span>' +
+    '<span class="tip">拖动按键 / 画面调整位置</span>' +
     '<label>大小<input id="pad-size" type="range" min="0.6" max="1.8" step="0.05" value="1" /></label>' +
+    '<label>画面<input id="canvas-size" type="range" min="0.5" max="1" step="0.02" value="1" /></label>' +
     '<button type="button" id="pad-reset" class="btn ghost">重置</button>' +
     '<button type="button" id="pad-done" class="btn">完成</button>';
   stage.appendChild(box);
-  padEdit = { selected: null, box, range: box.querySelector("#pad-size") };
+  padEdit = {
+    selected: null,
+    box,
+    range: box.querySelector("#pad-size"),
+    canvasRange: box.querySelector("#canvas-size"),
+  };
+  // 滑杆初值跟已保存的画面缩放保持一致，避免一打开就显示 1（实际不是 1）
+  padEdit.canvasRange.value = String(loadCanvasAdjust().scale);
 
   box.querySelector("#pad-done").addEventListener("click", closePadEditor);
   box.querySelector("#pad-reset").addEventListener("click", () => {
     try {
       localStorage.removeItem(padLayoutKey());
+      localStorage.removeItem(canvasAdjustKey());
     } catch {}
+    canvasAdjustDraft = null;
     for (const item of PAD_ITEMS) applyPadItem(item.sel, null);
     padEdit.selected = null;
     padEdit.range.value = "1";
+    padEdit.canvasRange.value = "1";
     syncPadSelection();
+    fitCanvas();
     toast("已恢复默认布局");
   });
   padEdit.range.addEventListener("input", () => {
@@ -483,6 +586,14 @@ function openPadEditor() {
     applyPadItem(sel, cfg);
     // 按键变高/变小后，画面可用区跟着变
     scheduleFitCanvas(60);
+  });
+  padEdit.canvasRange.addEventListener("input", () => {
+    const adj = loadCanvasAdjust();
+    adj.scale = Number(padEdit.canvasRange.value) || 1;
+    saveCanvasAdjust(adj);
+    fitCanvas();
+    // 同步下一帧再算一次：拖动滑杆过程中可用区可能刚因画面变化而更新
+    scheduleFitCanvas(0);
   });
 
   // 编辑时拦住游戏输入（EmulatorJS 监听的是 touch 事件）
@@ -512,6 +623,9 @@ function closePadEditor() {
   padEdit.box.remove();
   padEdit = null;
   padDrag = null;
+  canvasDrag?.el?.classList.remove("canvas-dragging");
+  canvasDrag = null;
+  canvasAdjustDraft = null;
   document.querySelectorAll(".pad-selected").forEach((el) => el.classList.remove("pad-selected"));
   document.body.classList.remove("pad-editing");
   applyPadLayout();
@@ -519,6 +633,60 @@ function closePadEditor() {
   try {
     window.EJS_emulator?.play?.();
   } catch {}
+}
+
+/**
+ * 在 EmulatorJS 右上角汉堡菜单栏里塞一个「布局」按钮。
+ *
+ * 为什么不用 window.EJS_Buttons：`buildButtonOptions()` 对默认按钮表里没有的
+ * key 会先 `console.warn(... is not a valid button)` 然后 `continue`，
+ * 后面那段 `custom: true → mergedButtonOptions[key] = {...}` 的分支永远进不去，
+ * 自定义按钮实际加不进去（源码 src/emulator.js:1330 与 min 版同构）。
+ * 所以改成菜单栏建好后自己 append，样式直接复用 .ejs_menu_button。
+ */
+const MENU_PAD_BTN_ID = "rt-menu-pad-layout";
+function injectMenuPadButton() {
+  const menu = document.querySelector(".ejs_menu_bar");
+  if (!menu) return false;
+  if (menu.querySelector("#" + MENU_PAD_BTN_ID)) return true;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = MENU_PAD_BTN_ID;
+  btn.className = "ejs_menu_button";
+  // 四向箭头：让「这个按钮是调布局」能一眼看出来，和顶栏的图标一致
+  btn.innerHTML =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16M12 4L9.5 6.5M12 4l2.5 2.5M12 20l-2.5-2.5M12 20l2.5-2.5M4 12l2.5-2.5M4 12l2.5 2.5M20 12l-2.5-2.5M20 12l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+    '<span class="ejs_menu_text">布局</span>';
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // 点完先把菜单收起来，免得编辑条和菜单栏叠在一起
+    try {
+      window.EJS_emulator?.menu?.close?.();
+    } catch {}
+    openPadEditor();
+  });
+  menu.appendChild(btn);
+  return true;
+}
+
+/**
+ * 菜单栏是 EmulatorJS 在 core 加载过程中建的，时机不固定：
+ * 用 EJS_onGameStart 兜一次，再加 MutationObserver + 轮询兜底。
+ */
+function armMenuPadButton() {
+  if (injectMenuPadButton()) return;
+  try {
+    const mo = new MutationObserver(() => {
+      if (injectMenuPadButton()) mo.disconnect();
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    setTimeout(() => mo.disconnect(), 60000);
+  } catch {}
+  let tries = 0;
+  const timer = setInterval(() => {
+    if (injectMenuPadButton() || ++tries > 120) clearInterval(timer);
+  }, 500);
 }
 
 function showStartHint() {
@@ -607,6 +775,9 @@ function padReserveBottom(host) {
   return Math.min(reserve, sr.height * 0.45);
 }
 
+// 最近一次 fitCanvas 的结果，拖动画面结束时用它换算出「夹紧后」的有效位移
+let lastCanvasFit = null;
+
 /**
  * 按核心真实的显示宽高比（含 PAR 修正）把 canvas 缩放到舞台内最大尺寸。
  * canvas 的像素缓冲跟随 CSS 尺寸，所以这里写内联 px 即可让画面铺满可用区域，
@@ -648,15 +819,32 @@ function fitCanvas() {
   const availW = hostW - insetLeft - insetRight;
   const availH = hostH - insetTop - insetBottom;
   if (availW <= 0 || availH <= 0) return;
-  let w = availW, h = w / aspect;
-  if (h > availH) { h = availH; w = h * aspect; }
-  // 取整到偶数，避免某些 core 对奇数尺寸敏感
-  w = Math.max(2, Math.round(w / 2) * 2);
-  h = Math.max(2, Math.round(h / 2) * 2);
+  // 自动最佳尺寸：先按宽高比铺满可用区，再取整到偶数（某些 core 对奇数敏感）
+  let autoW = availW, autoH = autoW / aspect;
+  if (autoH > availH) { autoH = availH; autoW = autoH * aspect; }
+  autoW = Math.max(2, Math.round(autoW / 2) * 2);
+  autoH = Math.max(2, Math.round(autoH / 2) * 2);
+  const autoCx = Math.round(insetLeft + availW / 2);
+  const autoCy = Math.round(insetTop + availH / 2);
 
-  // 在可用区内居中；CSS 的 left/top 50% 是舞台中心，这里用内联值覆盖
-  const cx = Math.round(insetLeft + availW / 2);
-  const cy = Math.round(insetTop + availH / 2);
+  // 用户微调层：在自动值上再乘缩放、加位移。尺寸仍要夹回可用区，
+  // 否则缩小后留出的边距会被放大填满，甚至把画面顶到屏幕外。
+  const adj = canvasAdjustDraft || loadCanvasAdjust();
+  let w = Math.max(2, Math.round((autoW * adj.scale) / 2) * 2);
+  let h = Math.max(2, Math.round((autoH * adj.scale) / 2) * 2);
+  if (w > availW) w = Math.max(2, Math.floor(availW / 2) * 2);
+  if (h > availH) h = Math.max(2, Math.floor(availH / 2) * 2);
+
+  // canvas 的 left/top 表示中心点（CSS translate(-50%,-50%)），
+  // 拖动后的中心再夹一次，保证四条边都不越出宿主可用区。
+  const clampCenter = (v, lo, hi) => {
+    const a = Math.ceil(lo), b = Math.floor(hi);
+    if (b < a) return Math.round((lo + hi) / 2);
+    return Math.min(Math.max(Math.round(v), a), b);
+  };
+  const cx = clampCenter(autoCx + adj.dx, insetLeft + w / 2, hostW - insetRight - w / 2);
+  const cy = clampCenter(autoCy + adj.dy, insetTop + h / 2, hostH - insetBottom - h / 2);
+  lastCanvasFit = { autoCx, autoCy, cx, cy, w, h };
   const leftCss = cx + "px";
   const topCss = cy + "px";
   const wCss = w + "px";
@@ -692,6 +880,8 @@ window.EJS_onGameStart = function () {
   state.emulatorReady = true;
   startAutoSave();
   hideStartHint();
+  // 菜单栏这时已经建好，补一次注入（正常由 MutationObserver 抢先）
+  injectMenuPadButton();
   // 给 core 一点点时间创建 / 恢复音频上下文，再做兜底检查
   setTimeout(ensureAudio, 300);
   fitCanvas();
@@ -813,6 +1003,12 @@ async function boot() {
   window.EJS_threads = state.core === "mgba" && window.crossOriginIsolated === true;
   if (biosUrl) window.EJS_biosUrl = biosUrl;
 
+  // 往 EmulatorJS 右上角汉堡菜单里加一个「布局」入口。
+  // 不能用 window.EJS_Buttons：buildButtonOptions 遇到默认按钮表里没有的
+  // key 会直接 `continue` 并打 "is not a valid button"，custom:true 那条
+  // 分支永远走不到，自定义项会被丢掉。所以这里等菜单栏建好后自己追加。
+  armMenuPadButton();
+
   // 未点击启动前 canvas 是空的，给用户一个明确提示
   showStartHint();
 
@@ -835,7 +1031,6 @@ $("#fullscreen").addEventListener("click", () => {
 });
 
 $("#pad-layout").addEventListener("click", openPadEditor);
-$("#pad-layout-float").addEventListener("click", openPadEditor);
 $("#save-state").addEventListener("click", async () => {
   try {
     const gm = window.EJS_emulator?.gameManager;

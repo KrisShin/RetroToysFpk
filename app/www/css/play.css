@@ -304,29 +304,6 @@
   #pad-layout { display: inline-flex; }
 }
 
-/* 全屏时顶栏不可见，用画布左上角的浮动入口进入布局编辑 */
-.pad-float {
-  position: absolute;
-  /* 全屏铺到状态栏下方时，入口必须落在安全区内，否则手指点不到 */
-  top: calc(8px + var(--safe-top));
-  left: calc(8px + var(--safe-left));
-  z-index: 25;
-  display: none;
-  align-items: center;
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: rgba(12, 14, 20, .72);
-  color: #fff;
-  font-size: 12px;
-  cursor: pointer;
-}
-@media (pointer: coarse) {
-  .play-stage:fullscreen .pad-float { display: inline-flex; }
-  .play-stage:-webkit-full-screen .pad-float { display: inline-flex; }
-}
-
 /* EmulatorJS 自带的「显示/隐藏虚拟手柄」开关也在屏幕右上角，同样避开安全区 */
 .play-body .ejs_virtualGamepad_open {
   top: calc(5px + var(--safe-top)) !important;
@@ -368,4 +345,19 @@
 .pad-editing .pad-selected {
   outline-style: solid;
   outline-color: var(--accent);
+}
+
+/*
+ * 编辑态下画面本身也能拖动：虚线框提示「这一整块可以挪」，
+ * touch-action: none 让手指拖画面时不会被浏览器当成滚动/缩放手势抢走。
+ */
+.pad-editing .ejs_canvas {
+  outline: 2px dashed rgba(255, 255, 255, .45);
+  outline-offset: 3px;
+  cursor: grab;
+  touch-action: none;
+}
+.pad-editing .ejs_canvas.canvas-dragging {
+  outline-color: var(--accent);
+  cursor: grabbing;
 }
