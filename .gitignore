@@ -25,6 +25,7 @@ app/www/emulatorjs/cores/*.zip
 work/
 ref/
 devdata/
+GBA_Roms/
 .tmpcheck*/
 tmp/
 
@@ -35,6 +36,7 @@ tmp/
 .fnpack-home/
 .npmcache/
 .claude-home/
+.claude/
 .claude-env.sh
 .claude.json
 claude

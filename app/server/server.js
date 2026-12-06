@@ -26,7 +26,9 @@ const WWW_DIR = path.resolve(process.env.RETRO_WWW_DIR || path.join(__dirname, "
 const DATA_DIR = path.resolve(process.env.RETRO_DATA_DIR || path.join(__dirname, "..", "..", "devdata", "data"));
 const SAVE_DIR = path.resolve(process.env.RETRO_SAVE_DIR || path.join(DATA_DIR, "saves"));
 const ROM_DIRS = (process.env.RETRO_ROM_DIRS || path.join(__dirname, "..", "..", "devdata", "roms"))
-  .split(":")
+  // 用平台分隔符：Linux/fnOS 是冒号；Windows 本地调试是分号，
+  // 否则 "D:\roms" 会被冒号拆成 "D" 和 "\roms"。
+  .split(path.delimiter)
   .map((p) => p.trim())
   .filter(Boolean)
   .map((p) => path.resolve(p));
@@ -255,8 +257,14 @@ function publicGame(g) {
 
 // ---------------------------------------------------------------- 用户数据
 
-function userDir(user, kind) {
-  return path.join(DATA_DIR, kind, user.id);
+// 用户配置（收藏 / 设置 / 手柄布局 / 最近游玩）保存在 NAS 存档共享目录里：
+// 飞牛升级或重装 fpk 会清空 TRIM_PKGVAR（DATA_DIR），共享目录不会。
+const CONFIG_DIR = path.join(SAVE_DIR, ".retrotoys", "config");
+// 1.1.x 及更早版本把配置写在 ${TRIM_PKGVAR}/config/{uid}/，读取时顺手迁移。
+const LEGACY_CONFIG_DIR = path.join(DATA_DIR, "config");
+
+function userDir(user) {
+  return path.join(CONFIG_DIR, user.id);
 }
 
 async function ensureDir(p) {
@@ -265,16 +273,23 @@ async function ensureDir(p) {
 }
 
 async function readUserJSON(user, name, fallback) {
-  const file = path.join(userDir(user, "config"), `${name}.json`);
+  const file = path.join(userDir(user), `${name}.json`);
   try {
     return JSON.parse(await fsp.readFile(file, "utf8"));
+  } catch {}
+  const legacy = path.join(LEGACY_CONFIG_DIR, user.id, `${name}.json`);
+  try {
+    const data = JSON.parse(await fsp.readFile(legacy, "utf8"));
+    // 迁移失败不影响本次读取；下次写入仍会落到 NAS。
+    writeUserJSON(user, name, data).catch(() => {});
+    return data;
   } catch {
     return fallback;
   }
 }
 
 async function writeUserJSON(user, name, data) {
-  const dir = await ensureDir(userDir(user, "config"));
+  const dir = await ensureDir(userDir(user));
   const file = path.join(dir, `${name}.json`);
   // 唯一临时文件：并发写入时不会互相覆盖临时名
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
@@ -703,6 +718,99 @@ route("POST", "/api/settings", async (req, res) => {
   const next = sanitizeSettings(Object.assign({}, saved, body), saved);
   await writeUserJSON(user, "settings", next);
   sendJSON(res, 200, next);
+});
+
+// --- 界面偏好（手柄布局 / 画面微调 / 最近游玩）
+// 前端 localStorage 只当成本地缓存；权威数据随用户保存在 NAS 上，
+// 这样升级或重装 fpk（TRIM_PKGVAR 被清空）后布局和最近游玩不会丢。
+const SYSTEM_KEY_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+// 与前端 play.js 的画面缩放滑杆范围保持一致
+const CANVAS_SCALE_MIN = 0.5;
+const CANVAS_SCALE_MAX = 1;
+
+function prefsDefaults() {
+  return { recentGames: [], padLayout: {}, canvasAdjust: {} };
+}
+
+function clampNum(v, min, max, fallback) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+/** 只保留已知字段与合法数值，避免把客户端任意 JSON 原样写盘。 */
+function sanitizePrefs(input, base) {
+  const next = Object.assign(prefsDefaults(), base || {});
+  if (!input || typeof input !== "object" || Array.isArray(input)) return next;
+
+  if (Array.isArray(input.recentGames)) {
+    const list = [];
+    const seen = new Set();
+    for (const item of input.recentGames.slice(0, 50)) {
+      if (!item || typeof item !== "object") continue;
+      const id = String(item.id || "").slice(0, 64);
+      if (!/^[a-zA-Z0-9_-]+$/.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      list.push({
+        id,
+        name: typeof item.name === "string" ? item.name.slice(0, 200) : "",
+        systemLabel: typeof item.systemLabel === "string" ? item.systemLabel.slice(0, 40) : "",
+        at: clampNum(item.at, 0, Number.MAX_SAFE_INTEGER, 0),
+      });
+    }
+    next.recentGames = list;
+  }
+
+  for (const field of ["padLayout", "canvasAdjust"]) {
+    const src = input[field];
+    if (!src || typeof src !== "object" || Array.isArray(src)) continue;
+    const out = {};
+    let systemCount = 0;
+    for (const [system, value] of Object.entries(src)) {
+      if (systemCount >= 64) break;
+      if (!SYSTEM_KEY_RE.test(system) || !value || typeof value !== "object" || Array.isArray(value)) continue;
+      if (field === "canvasAdjust") {
+        out[system] = {
+          scale: clampNum(value.scale, CANVAS_SCALE_MIN, CANVAS_SCALE_MAX, 1),
+          dx: clampNum(value.dx, -5000, 5000, 0),
+          dy: clampNum(value.dy, -5000, 5000, 0),
+        };
+      } else {
+        const items = {};
+        let itemCount = 0;
+        for (const [sel, cfg] of Object.entries(value)) {
+          if (itemCount >= 64) break;
+          if (typeof sel !== "string" || !sel || sel.length > 64 || !cfg || typeof cfg !== "object") continue;
+          items[sel] = {
+            dx: clampNum(cfg.dx, -5000, 5000, 0),
+            dy: clampNum(cfg.dy, -5000, 5000, 0),
+            scale: clampNum(cfg.scale, 0.1, 5, 1),
+          };
+          itemCount++;
+        }
+        out[system] = items;
+      }
+      systemCount++;
+    }
+    next[field] = out;
+  }
+  return next;
+}
+
+route("GET", "/api/prefs", async (req, res) => {
+  const user = currentUser(req);
+  const saved = sanitizePrefs(await readUserJSON(user, "prefs", {}), prefsDefaults());
+  sendJSON(res, 200, { prefs: saved });
+});
+
+route("POST", "/api/prefs", async (req, res) => {
+  const user = currentUser(req);
+  const body = await readJSONBody(req, 512 * 1024);
+  const base = sanitizePrefs(await readUserJSON(user, "prefs", {}), prefsDefaults());
+  const next = sanitizePrefs(body && body.prefs !== undefined ? body.prefs : body, base);
+  // 只写有变化的字段由 sanitizePrefs 的浅合并语义保证：缺省字段沿用旧值。
+  await writeUserJSON(user, "prefs", next);
+  sendJSON(res, 200, { ok: true, prefs: next });
 });
 
 // --- BIOS

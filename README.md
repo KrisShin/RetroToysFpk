@@ -74,6 +74,23 @@ tools/package.sh
 
 > 证书文件不入库；`.secrets/` 与 `.fnpack-config/` 均已加入 `.gitignore`。签名包可以直接上传应用中心。
 
+## 本地一键启动（Windows）
+
+不想打包、只想在局域网里用手机试玩时，可以直接以开发模式启动后端：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\start-dev.ps1
+```
+
+或直接双击仓库根目录的 `start-retrotoys.cmd`。脚本会：
+
+- 自动选用仓库根目录的 `GBA_Roms/`（不存在时回退 `devdata\roms`）作为 ROM 目录；
+- 用 `devdata\data\saves` 存放存档和用户配置，监听 `0.0.0.0:3000`；
+- 在控制台打印本机地址和局域网地址，手机与电脑同一 Wi-Fi 即可访问；
+- `Ctrl+C` 停止。可用 `-Port`、`-RomDir`、`-SaveDir`、`-DataDir`、`-NoOpen` 覆盖默认值。
+
+> 首次运行时 Windows 防火墙可能询问是否允许 Node.js 入站访问，需要允许，手机才能连上。
+
 `tools/package.sh` 只会把 `manifest`、`ICON*.PNG`、`app/`、`cmd/`、`config/`、`wizard/` 复制到临时目录后打包，避免 `devdata/` 中的测试 ROM、`ref/`、`.tools/` 等本地内容进入 fpk。
 
 ## 目录结构
@@ -100,6 +117,7 @@ tools/package.sh         干净打包（临时目录 staging）
 
 - **身份**：只信任网关注入的 `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin`。网关模式下缺失身份 Header 的 `/api/*` 请求直接返回 401。
 - **隔离**：存档路径为 `saves/{uid}/{gameId}/`，普通用户无法读取他人存档。
+- **配置持久化**：收藏、设置、手柄布局、画面微调、最近游玩按用户保存在共享目录 `com.kris.retrotoys/saves/.retrotoys/config/{uid}/`，飞牛升级或重装 fpk 不会丢失；旧版本写在 `${TRIM_PKGVAR}/config/` 的数据会在首次读取时自动迁移。
 - **管理操作**：BIOS 上传仅管理员可用（403 拒绝普通用户）。
 - **路径安全**：ROM、存档、BIOS 的读取均经过路径规范化与根目录校验，拒绝目录穿越。
 - **离线**：封面只读取 ROM 同目录或 `boxart/` 下的本地图片；运行时不请求外部网络，无遥测。

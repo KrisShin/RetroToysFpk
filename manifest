@@ -19,4 +19,4 @@ desktop_applaunchname = com.kris.retrotoys.Application
 
 disable_authorization_path = true
 
-changelog             = 首个版本：支持 24 种轻量机型；自动扫描 ROM 共享目录；存档按用户隔离保存在 NAS。
+changelog             = 1.1.1：手柄布局、画面微调与最近游玩改存 NAS，升级/重装不丢；修复启动时选择加载存档未生效；彻底拦截全屏内误触输入提示与菜单误开；新增 Windows 一键启动脚本。

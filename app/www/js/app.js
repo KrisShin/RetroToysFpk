@@ -72,12 +72,13 @@ async function fetchJSON(path, opts) {
 // ---------------------------------------------------------------- 最近游玩
 
 // 记录由 play.js 在游戏真正启动时写入；首页只负责读取与排序。
-const RECENT_KEY = "retrotoys.recentGames";
+// 数据经 js/prefs.js 同步到 NAS（升级/重装应用不丢），localStorage 仅作缓存。
+const RECENT_KEY = "retrotoys.recentGames"; // 旧版本遗留键，prefs.js 会迁移
 const RECENT_MAX = 20;
 
 function readRecent() {
   try {
-    const list = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+    const list = window.RT_PREFS ? RT_PREFS.get("recentGames") : JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
     if (!Array.isArray(list)) return [];
     return list.filter((x) => x && typeof x.id === "string" && x.id).slice(0, RECENT_MAX);
   } catch {
@@ -86,8 +87,10 @@ function readRecent() {
 }
 
 function writeRecent(list) {
+  const next = list.slice(0, RECENT_MAX);
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX)));
+    if (window.RT_PREFS) RT_PREFS.set("recentGames", next);
+    else localStorage.setItem(RECENT_KEY, JSON.stringify(next));
   } catch {}
 }
 
@@ -281,7 +284,7 @@ async function loadGames() {
   renderSystems();
   renderGames();
   $("#subtitle").textContent = state.filter === "recent"
-    ? `最近游玩 ${state.games.length} 个 · 记录保存在本机`
+    ? `最近游玩 ${state.games.length} 个 · 记录保存在 NAS`
     : `${data.libraryTotal} 个游戏 · ${Object.keys(data.counts).length} 种机型`;
 }
 
@@ -337,9 +340,18 @@ $("#refresh").addEventListener("click", async () => {
 
 (async function init() {
   try {
+    // 先用本地缓存立即渲染；NAS 上的偏好到达后再刷新「最近游玩」。
     await loadMe();
     await loadGames();
   } catch (e) {
     $("#loading").textContent = "加载失败：" + e.message;
+    return;
+  }
+  if (window.RT_PREFS) {
+    try {
+      await RT_PREFS.ready;
+      renderSystems();
+      if (state.filter === "recent") await loadGames();
+    } catch {}
   }
 })();

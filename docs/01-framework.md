@@ -137,14 +137,18 @@
 
 ```text
 ${TRIM_DATA_SHARE_PATHS[0]}    com.kris.retrotoys/roms      ← 用户放 ROM
-${TRIM_DATA_SHARE_PATHS[1]}    com.kris.retrotoys/saves     ← 存档（用户可见）
+${TRIM_DATA_SHARE_PATHS[1]}    com.kris.retrotoys/saves     ← 存档 + 用户配置
+    ├ {uid}/{gameId}/{slot}.state|.sram
+    └ .retrotoys/config/{uid}/   ← favorites / settings / prefs（升级不丢）
 ${TRIM_PKGVAR}/
-    ├ config/{uid}/favorites.json
-    ├ config/{uid}/settings.json
     ├ bios/{system}/
     ├ app.pid
     └ info.log
 ```
+
+> 用户配置放在共享目录而不是 `TRIM_PKGVAR`：飞牛升级或重装 fpk 会清空包变量目录，
+> 共享目录在 NAS 上长期保留。1.1.x 及更早版本的 `${TRIM_PKGVAR}/config/{uid}/`
+> 会在首次读取时自动迁移到新位置。
 
 ### 5.1 标识
 
