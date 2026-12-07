@@ -35,6 +35,51 @@ const ROM_DIRS = (process.env.RETRO_ROM_DIRS || path.join(__dirname, "..", "..",
 
 const APP_VERSION = process.env.TRIM_APPVER || "dev";
 
+/**
+ * 构建指纹：内容哈希而不是「安装时间」。同一个 fpk 无论重装多少次都得到
+ * 同一个值，代码一改就必然变化。HTML 里所有本地 css/js 引用都会带上
+ * `?v=<BUILD_ID>`，配合 HTML 的 no-store，确保网关/浏览器/WebView 不会
+ * 继续使用上一版的前端脚本。
+ */
+function computeBuildId() {
+  const files = [
+    __filename,
+    path.join(WWW_DIR, "index.html"),
+    path.join(WWW_DIR, "play.html"),
+    path.join(WWW_DIR, "js", "prefs.js"),
+    path.join(WWW_DIR, "js", "app.js"),
+    path.join(WWW_DIR, "js", "play.js"),
+    path.join(WWW_DIR, "css", "style.css"),
+    path.join(WWW_DIR, "css", "play.css"),
+  ];
+  const h = crypto.createHash("sha256");
+  h.update(`retrotoys-build\0${APP_VERSION}\0`);
+  for (const file of files) {
+    const name = path.relative(WWW_DIR, file) || path.basename(file);
+    try {
+      const buf = fs.readFileSync(file);
+      h.update(`${name}\0${buf.length}\0`);
+      h.update(buf);
+    } catch {
+      h.update(`${name}\0missing\0`);
+    }
+  }
+  return h.digest("hex").slice(0, 12);
+}
+
+const BUILD_ID = process.env.RETRO_BUILD_ID || computeBuildId();
+
+/** 给 HTML 里的本地资源引用加上构建版本参数；绝对/协议/锚点地址保持原样。 */
+function versionAssetUrl(url) {
+  const raw = String(url || "");
+  if (!raw || /^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(raw)) return raw;
+  if (/[?&]v=/.test(raw)) return raw;
+  const hashAt = raw.indexOf("#");
+  const base = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
+  const frag = hashAt >= 0 ? raw.slice(hashAt) : "";
+  return base + (base.includes("?") ? "&" : "?") + "v=" + BUILD_ID + frag;
+}
+
 const ROM_EXT = allExtensions();
 const SKIP_DIR = new Set(["@eadir", "#recycle", ".ds_store", "node_modules", ".git", "@appstore", "@tmp"]);
 
@@ -116,6 +161,7 @@ function sendJSON(res, code, obj) {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": body.length,
     "Cache-Control": "no-store",
+    "X-Retro-Build": BUILD_ID,
   });
   res.end(body);
 }
@@ -305,7 +351,9 @@ const SLOT_RE = /^(auto|quick|[1-9])$/;
 
 async function listSaves(user, gameId) {
   const dir = saveDirOf(user, gameId);
-  const result = { sram: null, states: [] };
+  // backup 是「误触读档前的紧急备份」，故意不放进 states，避免污染正常存档列表；
+  // 只把元数据带给前端，用于显示「恢复」入口。
+  const result = { sram: null, states: [], backup: null };
   let entries = [];
   try {
     entries = await fsp.readdir(dir);
@@ -316,6 +364,10 @@ async function listSaves(user, gameId) {
     const full = path.join(dir, name);
     const stat = await fsp.stat(full).catch(() => null);
     if (!stat || !stat.isFile()) continue;
+    if (name === "backup.state") {
+      result.backup = { size: stat.size, updatedAt: stat.mtimeMs };
+      continue;
+    }
     const m = /^(auto|quick|[1-9])\.(state|sram)$/.exec(name);
     if (!m) continue;
     const item = { slot: m[1], kind: m[2], size: stat.size, updatedAt: stat.mtimeMs };
@@ -350,11 +402,21 @@ async function sendHtmlWithBase(req, res, abs) {
       ? html.replace(/<head[^>]*>/i, (m) => `${m}\n${tag}`)
       : tag + html;
   }
+  // 本地 css/js 引用统一带构建指纹。即使外层 WebView/网关缓存了 HTML，
+  // 页面里的脚本地址也已经变了，不会再命中上一版缓存。
+  html = html.replace(/\b(href|src)=("|')([^"']*)\2/gi, (m, attr, quote, url) => {
+    return `${attr}=${quote}${versionAssetUrl(url)}${quote}`;
+  });
   const body = Buffer.from(html, "utf8");
   res.writeHead(200, {
     "Content-Type": MIME[".html"],
     "Content-Length": body.length,
-    "Cache-Control": "no-cache",
+    // 必须 no-store：no-cache 只要求重验证，部分网关/WebView 仍会复用旧页面。
+    // HTML 很小，每次重新取取代价可以忽略。
+    "Cache-Control": "no-store, max-age=0",
+    Pragma: "no-cache",
+    Expires: "0",
+    "X-Retro-Build": BUILD_ID,
   });
   if (req.method === "HEAD") return res.end();
   return res.end(body);
@@ -379,14 +441,46 @@ async function serveStatic(req, res, urlPath) {
 async function sendFile(req, res, abs, stat, cacheControl, extraHeaders) {
   const ext = path.extname(abs).toLowerCase();
   const type = MIME[ext] || "application/octet-stream";
+  const cc = cacheControl || "no-cache";
+  const noStore = /(?:^|,)\s*no-store\b/i.test(cc);
+  const etag = (extraHeaders && extraHeaders.ETag) || `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const lastModified = stat.mtime.toUTCString();
   const headers = Object.assign(
     {
       "Content-Type": type,
       "Accept-Ranges": "bytes",
-      "Cache-Control": cacheControl || "no-cache",
+      "Cache-Control": cc,
+      "X-Retro-Build": BUILD_ID,
     },
+    noStore ? {} : { ETag: etag, "Last-Modified": lastModified },
     extraHeaders || {}
   );
+
+  // 普通静态资源的条件请求：ETag 优先，其次 Last-Modified。
+  // 大文件（前端脚本/ROM）命中 304 时不再重复传输。
+  if (!noStore && (req.method === "GET" || req.method === "HEAD")) {
+    const inm = req.headers["if-none-match"];
+    let notModified = false;
+    if (inm) {
+      notModified = String(inm)
+        .split(",")
+        .map((s) => s.trim().replace(/^W\//, ""))
+        .some((tag) => tag === "*" || tag === etag);
+    } else if (req.headers["if-modified-since"]) {
+      const since = Date.parse(req.headers["if-modified-since"]);
+      // HTTP 日期精度只到秒，比较前把 mtime 也截到秒。
+      if (!Number.isNaN(since) && Math.floor(stat.mtimeMs / 1000) * 1000 <= since) notModified = true;
+    }
+    if (notModified) {
+      res.writeHead(304, {
+        ETag: etag,
+        "Last-Modified": lastModified,
+        "Cache-Control": cc,
+        "X-Retro-Build": BUILD_ID,
+      });
+      return res.end();
+    }
+  }
 
   const range = req.headers.range;
   if (range) {
@@ -477,6 +571,7 @@ route("GET", "/api/me", async (req, res) => {
   sendJSON(res, 200, {
     user: { id: user.id, name: user.name, uid: user.uid, isAdmin: user.isAdmin, source: user.source },
     version: APP_VERSION,
+    build: BUILD_ID,
     gatewayPrefix: GATEWAY_PREFIX,
     romDirs: ROM_DIRS.map((p) => path.basename(p)),
   });
@@ -587,6 +682,54 @@ function saveFile(user, gameId, slot, kind) {
   return path.join(saveDirOf(user, gameId), `${slot}.${kind}`);
 }
 
+/**
+ * 误触读档的紧急备份。文件名故意避开 listSaves 的 (auto|quick|[1-9]) 规则，
+ * 因此永远不会出现在正常存档列表里；只通过 /backup 专用路由读写。
+ */
+function backupFile(user, gameId) {
+  return path.join(saveDirOf(user, gameId), "backup.state");
+}
+
+// 同一存档文件的并发写串行化；配合「临时文件 + rename」保证不会出现半截文件。
+const saveWriteChains = new Map();
+// 进程内严格递增的时间戳：同一毫秒内连续写不同槽位时，listSaves 仍能分出先后，
+// 前端 pickLatestSave 不会再因为 updatedAt 并列而挑错存档。
+let lastSaveStamp = 0;
+
+function withSaveWriteLock(file, fn) {
+  const prev = saveWriteChains.get(file) || Promise.resolve();
+  const run = prev.catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
+  saveWriteChains.set(file, tail);
+  tail.then(() => {
+    if (saveWriteChains.get(file) === tail) saveWriteChains.delete(file);
+  });
+  return run;
+}
+
+async function writeSaveFileAtomic(file, body) {
+  return withSaveWriteLock(file, async () => {
+    await ensureDir(path.dirname(file));
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    try {
+      await fsp.writeFile(tmp, body);
+      const prev = await fsp.stat(file).catch(() => null);
+      await fsp.rename(tmp, file);
+      // 显式把 mtime 调到严格递增，跨文件也不会并列。
+      const stamp = Math.max(
+        Date.now(),
+        Math.floor(prev ? prev.mtimeMs : 0) + 1,
+        lastSaveStamp + 1
+      );
+      lastSaveStamp = stamp;
+      await fsp.utimes(file, stamp / 1000, stamp / 1000).catch(() => {});
+      return stamp;
+    } finally {
+      await fsp.unlink(tmp).catch(() => {});
+    }
+  });
+}
+
 route("GET", "/api/games/:id/save/:slot", async (req, res, params) => {
   const game = getGame(params.id);
   if (!game) return sendError(res, 404, "game not found");
@@ -604,9 +747,9 @@ route("POST", "/api/games/:id/save/:slot", async (req, res, params) => {
   const file = saveFile(user, game.id, params.slot, "sram");
   if (!file) return sendError(res, 400, "bad slot");
   const body = await readBody(req, 16 * 1024 * 1024);
-  await ensureDir(path.dirname(file));
-  await fsp.writeFile(file, body);
-  sendJSON(res, 200, { ok: true, size: body.length, updatedAt: Date.now() });
+  // 临时文件 + rename 原子替换，避免写到一半掉电/中断留下半截 SRAM。
+  const updatedAt = await writeSaveFileAtomic(file, body);
+  sendJSON(res, 200, { ok: true, size: body.length, updatedAt });
 });
 
 route("GET", "/api/games/:id/state/:slot", async (req, res, params) => {
@@ -626,9 +769,9 @@ route("POST", "/api/games/:id/state/:slot", async (req, res, params) => {
   const file = saveFile(user, game.id, params.slot, "state");
   if (!file) return sendError(res, 400, "bad slot");
   const body = await readBody(req, 64 * 1024 * 1024);
-  await ensureDir(path.dirname(file));
-  await fsp.writeFile(file, body);
-  sendJSON(res, 200, { ok: true, size: body.length, updatedAt: Date.now() });
+  // 与 SRAM 相同：原子替换 + 单调递增 mtime，避免半截文件和同毫秒排序歧义。
+  const updatedAt = await writeSaveFileAtomic(file, body);
+  sendJSON(res, 200, { ok: true, size: body.length, updatedAt });
 });
 
 route("DELETE", "/api/games/:id/save/:slot", async (req, res, params) => {
@@ -645,6 +788,26 @@ route("DELETE", "/api/games/:id/save/:slot", async (req, res, params) => {
     }
   }
   sendJSON(res, 200, { ok: true, removed });
+});
+
+// 误触读档前的紧急备份：独立隐藏文件，不参与正常存档列表/删除。
+route("GET", "/api/games/:id/backup", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const file = backupFile(currentUser(req), game.id);
+  const stat = await fsp.stat(file).catch(() => null);
+  if (!stat) return sendError(res, 404, "no backup");
+  return sendFile(req, res, file, stat, "no-store", { "Content-Type": "application/octet-stream" });
+});
+
+route("POST", "/api/games/:id/backup", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const file = backupFile(currentUser(req), game.id);
+  const body = await readBody(req, 64 * 1024 * 1024);
+  if (!body.length) return sendError(res, 400, "empty backup");
+  const updatedAt = await writeSaveFileAtomic(file, body);
+  sendJSON(res, 200, { ok: true, size: body.length, updatedAt });
 });
 
 // --- 收藏
@@ -1007,6 +1170,7 @@ function start() {
       await listen(PORT || 3000);
       log(`listening on port ${PORT || 3000}`);
     }
+    log(`build=${BUILD_ID} version=${APP_VERSION}`);
     log(`www=${WWW_DIR} data=${DATA_DIR} saves=${SAVE_DIR} roms=${ROM_DIRS.join(",")}`);
   })().catch((e) => {
     log("startup failed", e);

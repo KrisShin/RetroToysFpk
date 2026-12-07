@@ -28,6 +28,11 @@ devdata/
 GBA_Roms/
 .tmpcheck*/
 tmp/
+.tmpverify/
+.fnos-home/
+.retrotoys-preuninstall-backup/
+CLAUDE-ANALYSIS.md
+HANDOFF-CLAUDE*.md
 
 # ---------- 本地工具与凭据（绝不入库） ----------
 .tools/

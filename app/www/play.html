@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>游玩 · RetroToys</title>
 <link rel="icon" href="favicon.png" type="image/png" />
 <link rel="stylesheet" href="css/style.css" />
@@ -37,6 +37,14 @@
     <section>
       <h3>存档</h3>
       <div id="saves" class="saves"></div>
+    </section>
+    <section id="recovery-section" hidden>
+      <h3>误触恢复</h3>
+      <div class="save-row">
+        <span class="slot">读档前备份</span>
+        <span class="time" id="recovery-time"></span>
+        <button id="recovery-restore" type="button" title="恢复到误触读档前的进度">恢复</button>
+      </div>
     </section>
     <section>
       <h3>说明</h3>

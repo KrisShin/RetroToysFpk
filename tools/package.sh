@@ -23,6 +23,20 @@ done
     echo "app/www/emulatorjs 不完整，请先运行 tools/build-www.sh" >&2
     exit 1
 }
+
+# 精简核心包：我们只随包发布 plain WebGL2 变体（<core>-wasm.data）。
+# 源目录里另有 *-legacy / *-thread / *-thread-legacy 三种变体，共约 100M，
+# 之前默认就走不到（EJS_threads 仅 mgba 且需 crossOriginIsolated），删掉后
+# 前端已强制 webgl2Enabled=enabled、ejs_threads=disabled，EJS 只会请求
+# plain 变体，不会回退外网 CDN。只在 staging 里删，不动源目录。
+# 需要保留全部变体时设 KEEP_ALL_CORE_VARIANTS=1。
+if [ "${KEEP_ALL_CORE_VARIANTS:-0}" != "1" ]; then
+    find "${STAGE}/app/www/emulatorjs/cores" -type f \( \
+        -name '*-legacy-wasm.data' -o \
+        -name '*-thread-wasm.data' -o \
+        -name '*-thread-legacy-wasm.data' \) -print -delete | wc -l \
+        | xargs -I{} echo "stripped {} non-plain core variants from package"
+fi
 [ -f "${STAGE}/app/www/index.html" ] || { echo "missing app/www/index.html" >&2; exit 1; }
 
 # 统一权限：目录/普通文件可读，生命周期脚本可执行，避免源目录 700 被带进包
@@ -40,10 +54,18 @@ cd "${STAGE}"
 # 默认使用项目内开发者证书签名（.secrets/ 已在 .gitignore 中）；
 # 传 --nosign 时按用户要求跳过签名。
 SIGN_ARGS=()
-if [ -r "${ROOT}/.secrets/developer.key" ] && [ -r "${ROOT}/.secrets/developer.crt" ]; then
+# developer.key 权限可能是 600 nobody:nogroup，构建账号读不到；dev.key 是
+# 同一把密钥的可读副本（公钥指纹与 developer.crt 一致），用它兜底签名。
+SIGN_KEY=""
+if [ -r "${ROOT}/.secrets/developer.key" ]; then
+    SIGN_KEY="${ROOT}/.secrets/developer.key"
+elif [ -r "${ROOT}/.secrets/dev.key" ]; then
+    SIGN_KEY="${ROOT}/.secrets/dev.key"
+fi
+if [ -n "$SIGN_KEY" ] && [ -r "${ROOT}/.secrets/developer.crt" ]; then
     case " $* " in
         *" --nosign "*) ;;
-        *) SIGN_ARGS=(--key "${ROOT}/.secrets/developer.key" --cert "${ROOT}/.secrets/developer.crt") ;;
+        *) SIGN_ARGS=(--key "$SIGN_KEY" --cert "${ROOT}/.secrets/developer.crt") ;;
     esac
 fi
 
@@ -57,3 +79,11 @@ OUT="${ROOT}/com.kris.retrotoys.fpk"
 mv -f "${STAGE}"/*.fpk "${OUT}"
 chmod 644 "${OUT}" 2>/dev/null || true
 echo "built: ${OUT}"
+
+# 同时留一份带版本号的文件，便于归档 / 提交商店。
+PKG_VERSION="$(awk -F= '/^version[[:space:]]*=/{gsub(/[[:space:]]/,"",$2);print $2;exit}' "$ROOT/manifest")"
+if [ -n "$PKG_VERSION" ]; then
+    VERSIONED="${ROOT}/com.kris.retrotoys-${PKG_VERSION}.fpk"
+    cp -f "$OUT" "$VERSIONED" && chmod 644 "$VERSIONED" 2>/dev/null || true
+    echo "versioned copy: ${VERSIONED}"
+fi

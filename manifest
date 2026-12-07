@@ -1,6 +1,6 @@
 appname               = com.kris.retrotoys
-version               = 1.1.1
-display_name          = RetroToys
+version               = 1.1.3-1
+display_name          = RetroToys-复古掌机模拟器
 desc                  = 在飞牛 NAS 上用浏览器玩复古游戏：ROM 放在共享目录，存档按用户保存到 NAS。支持 24 种轻量机型，不内置 ROM 与 BIOS。
 platform              = all
 source                = thirdparty
@@ -19,4 +19,4 @@ desktop_applaunchname = com.kris.retrotoys.Application
 
 disable_authorization_path = true
 
-changelog             = 1.1.1：手柄布局、画面微调与最近游玩改存 NAS，升级/重装不丢；修复启动时选择加载存档未生效；彻底拦截全屏内误触输入提示与菜单误开；新增 Windows 一键启动脚本。
+changelog             = 1.1.3-1：商店显示名改为「RetroToys - 复古掌机街机模拟器」；精简核心包，每个核心只保留 plain WebGL2 变体（删除 legacy / thread / thread-legacy，约 140M→34M），显式固定 WebGL2 开启、线程关闭以保证离线加载，功能与存档不受影响。1.1.2-5：修复首次进入游戏读档从头开始：选档改为即时存档优先，SRAM 启动后按核心真实路径复核加载并逐字节校验，空白/未变化的 SRAM 不再刷新自动存档时间；跳过「开始游戏」按钮，选择存档后自动启动（失败 12 秒兜底显示按钮）；任何手动读档前自动生成隐藏备份，支持撤销与侧栏恢复，备份不进入正常存档列表。1.1.2-4：启动读档改为等待 gameManager 与 SRAM 就绪，失败按退避重试、写入后逐字节校验，加载成功前不开放自动存档；服务端存档改为临时文件加 rename 原子写入并保证 mtime 单调递增；布局模式拖拽改用指针捕获与 rAF 合并写入，松手只重排一次，修复拖拽不跟手；触屏全屏下统一拦截宿主与运行时的程序化聚焦，降低系统输入提示触发频率。1.1.2-3：统一接管全屏方向锁，修复默认读档与横屏互相影响的问题；拦截飞牛内置浏览器在游戏页的默认手势并保留「退出全屏」按钮；触屏设备禁用 EJS 自动聚焦，消除偶发的「输入退出全屏」提示；启动读档等待 SRAM 就绪后再启动核心。1.1.2：前端资源加构建指纹与 no-store/ETag/304 缓存防护，修复升级后仍加载旧版脚本导致的三项修复不生效；iframe 入口带版本参数；加固启动/停止时的残留进程与 socket 清理。

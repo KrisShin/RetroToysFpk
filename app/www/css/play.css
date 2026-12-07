@@ -2,6 +2,21 @@
 .play-body {
   height: 100vh;
   overflow: hidden;
+  /* 关掉下拉刷新 / 边缘回弹 / 滚动链；配合 play.js 的手势拦截与
+     touch-action，尽可能把飞牛浏览器自带手势留在页面之外。 */
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 输入类控件仍要能选择文本、长按复制（EJS 设置、金手指、网络对战等） */
+.play-body input,
+.play-body textarea,
+.play-body [contenteditable] {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /*
@@ -66,6 +81,7 @@
   background: #000;
   min-height: 0;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .emu-host {
@@ -99,6 +115,19 @@
   max-width: 100%;
   max-height: 100%;
   image-rendering: pixelated;
+  /* 画布上的滑动/双指缩放全部交给我们自己的手势处理，不让浏览器
+     解释成滚动、缩放或「下滑退出全屏」。 */
+  touch-action: none;
+}
+
+/* 虚拟手柄只用 pointer/touch 驱动，同样禁用浏览器默认手势 */
+.ejs_virtualGamepad_parent {
+  touch-action: none;
+}
+
+/* play.js 自动启动期间隐藏 EJS 的开始按钮；自动启动失败时移除该类兜底显示 */
+.emu-host.rt-autostart .ejs_start_button {
+  display: none !important;
 }
 
 /* EmulatorJS 自带的「开始游戏」按钮：在画面中央，桌面和手机都清晰可见 */
@@ -462,5 +491,43 @@
   justify-content: center;
   height: auto;
   min-height: 44px;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- 全屏退出按钮 */
+
+/*
+ * 全屏时唯一确定可用的退出入口（手势已被拦截，EJS 菜单也可能收起）。
+ * 挂在 #game 内部：全屏只渲染全屏元素的后代，放外面会不可见。
+ * 半透明、避开刘海和手柄区域，不抢游戏画面的焦点。
+ */
+.rt-fs-exit {
+  position: fixed;
+  top: calc(10px + var(--safe-top));
+  left: calc(10px + var(--safe-left));
+  z-index: 2147483000;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, .22);
+  border-radius: 17px;
+  background: rgba(10, 14, 20, .62);
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1;
+  opacity: .62;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity .15s ease;
+}
+.rt-fs-exit:active,
+.rt-fs-exit:focus-visible {
+  opacity: 1;
+}
+.rt-fs-exit span {
   white-space: nowrap;
 }

@@ -35,7 +35,55 @@ fail() {
 
 check_process() {
     local pid=$1
-    [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null
+    case "${pid}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    kill -0 "${pid}" 2>/dev/null
+}
+
+# 找出所有正在运行本应用 server.js 的进程（不依赖 pgrep，飞牛精简系统里更稳）。
+# 重装/升级时旧进程可能还占着旧 socket 或旧代码，必须在新进程启动前清理掉。
+find_app_pids() {
+    local p cmd
+    for p in /proc/[0-9]*; do
+        [ -r "${p}/cmdline" ] || continue
+        cmd=$(tr '\0' ' ' < "${p}/cmdline" 2>/dev/null) || continue
+        case "${cmd}" in
+            *"${APP_DIR}/server.js"*) echo "${p#/proc/}" ;;
+        esac
+    done
+}
+
+kill_app_processes() {
+    local pids pid
+    pids="$(find_app_pids | tr '\n' ' ')"
+    [ -n "${pids// /}" ] || return 0
+    log_msg "cleaning residual server process(es): ${pids}"
+    for pid in ${pids}; do
+        kill -TERM "${pid}" 2>/dev/null || true
+    done
+    local count=0
+    while [ "${count}" -lt 8 ]; do
+        pids="$(find_app_pids | tr '\n' ' ')"
+        [ -n "${pids// /}" ] || return 0
+        sleep 1
+        count=$((count + 1))
+    done
+    pids="$(find_app_pids | tr '\n' ' ')"
+    for pid in ${pids}; do
+        log_msg "force killing residual pid=${pid}"
+        kill -KILL "${pid}" 2>/dev/null || true
+    done
+    sleep 1
+    return 0
+}
+
+cleanup_socket() {
+    if [ -S "${SOCKET_PATH}" ]; then
+        rm -f "${SOCKET_PATH}" 2>/dev/null || true
+    elif [ -e "${SOCKET_PATH}" ]; then
+        log_msg "WARN: ${SOCKET_PATH} exists but is not a socket; leaving it untouched"
+    fi
 }
 
 status() {
@@ -52,8 +100,12 @@ status() {
 
 start_process() {
     if status; then
-        log_msg "already running (pid=$(cat "${PID_FILE}"))"
-        return 0
+        if [ -S "${SOCKET_PATH}" ]; then
+            log_msg "already running (pid=$(cat "${PID_FILE}"))"
+            return 0
+        fi
+        log_msg "WARN: pid file exists but socket is missing; restarting"
+        stop_process >/dev/null 2>&1 || true
     fi
 
     [ -n "${NODE_BIN}" ] || { fail "未找到 Node.js 运行时（nodejs_v24）"; return 1; }
@@ -70,10 +122,16 @@ start_process() {
         return 1
     fi
 
-    rm -f "${SOCKET_PATH}" "${PID_FILE}"
+    # 先清掉上次没退干净的进程，再删 socket。顺序不能反：旧进程退出时也会
+    # unlink socket，反过来的话可能把新进程刚创建好的 socket 删掉。
+    kill_app_processes
+    rm -f "${PID_FILE}"
+    cleanup_socket
 
     log_msg "Starting RetroToys ..."
-    log_msg "node=${NODE_BIN} rom=${ROM_DIR} saves=${SAVE_DIR} data=${DATA_DIR}"
+    log_msg "env: TRIM_APPDEST=${TRIM_APPDEST:-} TRIM_PKGVAR=${TRIM_PKGVAR:-} TRIM_DATA_SHARE_PATHS=${TRIM_DATA_SHARE_PATHS:-<unset>}"
+    log_msg "links: rom=${ROM_DIR} saves=${SAVE_DIR} data=${DATA_DIR} www=${WWW_DIR}"
+    log_msg "runtime: node=${NODE_BIN} ($("${NODE_BIN}" --version 2>/dev/null || echo unknown)) uid=$(id -u) socket=${SOCKET_PATH} gateway=${GATEWAY_PREFIX}"
 
     (
         cd "${APP_DIR}" || exit 1
@@ -109,7 +167,10 @@ start_process() {
 
     fail "服务启动超时（未创建 Socket），请查看 ${LOG_FILE}"
     kill -TERM "${pid}" 2>/dev/null
+    sleep 1
+    kill_app_processes
     rm -f "${PID_FILE}"
+    cleanup_socket
     return 1
 }
 
@@ -122,6 +183,7 @@ stop_process() {
     fi
 
     if check_process "${pid}"; then
+        log_msg "terminating pid=${pid}"
         kill -TERM "${pid}" >> "${LOG_FILE}" 2>&1
         local count=0
         while check_process "${pid}" && [ "${count}" -lt 10 ]; do
@@ -134,7 +196,10 @@ stop_process() {
         fi
     fi
 
-    rm -f "${PID_FILE}" "${SOCKET_PATH}"
+    # 兜底：pid 文件丢失或进程是通过其它路径启动的，也一并清掉。
+    kill_app_processes
+    rm -f "${PID_FILE}"
+    cleanup_socket
     log_msg "stopped"
     return 0
 }

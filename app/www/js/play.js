@@ -36,12 +36,24 @@ const state = {
   // 启动时的存档检测结果与用户选择（见 askLoadSave / applyPendingLoad）
   pendingLoad: null,
   loadOnStart: false,
+  // 用户是否已经回答「是否加载」；未回答时自动存档也必须保持关闭。
+  loadAnswered: false,
   // SRAM 在核心启动前就写进虚拟文件系统（见 armSramPreload）
   sramData: null,
+  sramPromise: null,
   sramApplied: false,
+  // 启动后从核心拿到的真实 SRAM 路径（缓存起来供下次预写参考）
+  sramPath: "",
+  // 最近一次已知的 SRAM 内容哈希：自动存档只在内容变化时上传，
+  // 避免每 60 秒把 auto.sram 的 mtime 刷成最新、干扰选档。
+  lastSramHash: 0,
   loading: false,
   loadApplied: false,
+  loadRetryTimer: 0,
   startupLoadDone: false,
+  // 自动启动：不再让用户点 EJS 的「开始游戏」
+  autoStartClicked: false,
+  autoStartTimer: 0,
 };
 
 function api(p) {
@@ -60,7 +72,11 @@ async function fetchJSON(p, opts) {
   return res.json();
 }
 
-function toast(msg) {
+/**
+ * 轻提示。第二个参数可选：{ label, onClick } 会渲染一个可点的操作按钮
+ * （误触读档后的「撤销」就走这里）。带操作时停留更久，给用户反应时间。
+ */
+function toast(msg, action) {
   let el = $("#toast");
   if (!el) {
     el = document.createElement("div");
@@ -68,10 +84,26 @@ function toast(msg) {
     el.className = "toast";
     document.body.appendChild(el);
   }
-  el.textContent = msg;
-  el.hidden = false;
+  el.textContent = "";
+  const text = document.createElement("span");
+  text.textContent = msg;
+  el.appendChild(text);
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => (el.hidden = true), 2400);
+  const hasAction = !!(action && action.label && typeof action.onClick === "function");
+  if (hasAction) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toast-action";
+    btn.textContent = action.label;
+    btn.addEventListener("click", () => {
+      el.hidden = true;
+      clearTimeout(toast._t);
+      try { action.onClick(); } catch (err) { console.warn("[toast] 操作失败", err); }
+    });
+    el.appendChild(btn);
+  }
+  el.hidden = false;
+  toast._t = setTimeout(() => (el.hidden = true), hasAction ? 8000 : 2400);
 }
 
 function showStageMsg(msg) {
@@ -84,6 +116,52 @@ function showStageMsg(msg) {
 function fullscreenElement() {
   return document.fullscreenElement || document.webkitFullscreenElement || null;
 }
+
+/*
+ * 屏幕方向统一接管。
+ *
+ * EmulatorJS 只在自己的全屏按钮里调用 screen.orientation.lock()/unlock()；
+ * 顶栏的「全屏」按钮、以及飞牛内置浏览器自带的下滑退全屏都不走那条路径。
+ * 结果是 WebView 里留下一个「只锁过、没解锁」的方向锁：下一次进游戏明明
+ * 已经全屏却转不过去，必须杀掉整个飞牛进程（Activity 重建）才恢复。
+ * 两个功能看起来就像跷跷板。
+ *
+ * 这里不再依赖 EJS：进页面先解锁遗留锁；进入全屏统一锁横屏，退出全屏 /
+ * 页面隐藏 / 离开时解锁。锁定失败（非全屏、权限不足）静默忽略。
+ */
+function rtOrientation() {
+  return screen.orientation || screen.msOrientation || screen.mozOrientation || null;
+}
+
+function rtLockLandscape() {
+  if (!fullscreenElement()) return;
+  const so = rtOrientation();
+  if (!so || typeof so.lock !== "function") return;
+  try {
+    const p = so.lock("landscape");
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch {}
+}
+
+function rtUnlockOrientation() {
+  const so = rtOrientation();
+  if (!so || typeof so.unlock !== "function") return;
+  try { so.unlock(); } catch {}
+}
+
+// 上一次会话若是在全屏里被系统手势/返回键打断，方向锁会残留到本次启动。
+rtUnlockOrientation();
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    rtUnlockOrientation();
+  } else if (fullscreenElement()) {
+    // 从后台回来时补锁一次：部分 WebView 会在切换应用后丢失方向锁。
+    setTimeout(rtLockLandscape, 80);
+  }
+});
+window.addEventListener("pagehide", rtUnlockOrientation);
+window.addEventListener("beforeunload", rtUnlockOrientation);
 
 /*
  * 全屏内的原生输入控件（尤其是 range）一旦拿到焦点，部分手机浏览器 /
@@ -114,6 +192,13 @@ document.addEventListener("focusin", (e) => {
   if (!fullscreenElement()) return;
   const t = e.target;
   if (t && t.tagName === "INPUT" && t.type === "range") {
+    try { t.blur(); } catch {}
+    return;
+  }
+  // 兜底：触屏全屏下连宿主 #game 也不保留焦点。EJS 的三处自动聚焦
+  // （核心启动 / mousedown·touchstart / fullscreenchange）已由 EJS_noAutoFocus
+  // 和下面的 rtGuardHostFocus 关掉，这里只防其他路径再次把焦点塞进来。
+  if (t && t.id === "game" && rtTouchCapable()) {
     try { t.blur(); } catch {}
   }
 }, true);
@@ -167,6 +252,39 @@ function rtTouchCapable() {
   } catch {
     return false;
   }
+}
+
+/**
+ * 是否允许我们主动调用 element.focus()。
+ *
+ * 飞牛内置浏览器是 WebView 类环境，全屏里任何程序化聚焦都可能被系统当成
+ * 「用户正在输入」，弹反钓鱼提示。因此触屏设备、以及任何全屏状态下都不主动
+ * 聚焦；只有桌面 + 窗口化时保留原本的键盘可达性。
+ */
+function rtProgrammaticFocusAllowed() {
+  return !rtTouchCapable() && !fullscreenElement();
+}
+
+/**
+ * 包住 EJS 宿主元素（#game）的 focus()。
+ *
+ * EJS 运行时在三个地方直接调用 `this.elements.parent.focus()`（核心启动、
+ * 画布 mousedown/touchstart、fullscreenchange），虽然都已受 config.noAutoFocus
+ * 控制，但 noAutoFocus 只在页面加载时取一次值，没法感知「此刻是否全屏」。
+ * 这里在元素方法层面动态拦截：触屏 + 全屏时直接忽略，从源头保证不会因为
+ * 运行时聚焦触发系统提示；其他场景（桌面窗口化）照常聚焦，键盘输入不受影响。
+ */
+function rtGuardHostFocus(emu) {
+  emu = emu || window.EJS_emulator;
+  const host = emu && emu.elements && emu.elements.parent;
+  if (!host || host.__rtFocusGuarded) return;
+  host.__rtFocusGuarded = true;
+  const nativeFocus = host.focus;
+  if (typeof nativeFocus !== "function") return;
+  host.focus = function (...args) {
+    if (rtTouchCapable() && fullscreenElement()) return;
+    return nativeFocus.apply(this, args);
+  };
 }
 
 /** 兼容鼠标事件是否由触摸派生。WebView 不一定带 sourceCapabilities，用触摸时间兜底。 */
@@ -296,6 +414,70 @@ function rtHardenTouchInput() {
   rtInstallTouchGuards();
   rtDisarmMenuAutoShow();
   rtHardenVolumeSlider();
+}
+
+// ---------------------------------------------------------------- 浏览器默认手势拦截
+//
+// 飞牛内置浏览器 / Android WebView 在页面里保留了一套系统手势：下滑退出
+// 全屏、下拉刷新、边缘回弹、双指缩放、长按选择并弹出菜单、拖拽图片等。
+// 虚拟手柄和 EmulatorJS 只消费 touch/pointer 事件本身，不依赖这些默认动作，
+// 所以可以在「游玩区域」里统一 preventDefault。
+//
+// 三个约束：
+//  1. 只拦默认动作，不 stopPropagation —— 虚拟手柄、EJS 菜单仍能收到事件；
+//  2. 只在播放页的舞台内或全屏时生效，游戏库、文件列表不受影响；
+//  3. 菜单 / 设置 / 输入框 / 布局编辑器走白名单，滚动、点按、输入保持可用。
+// 注意绝不能拦 touchstart 的默认行为：EJS 的开始按钮、菜单和虚拟手柄都靠
+// touchstart 之后的兼容 click / pointer 事件工作。
+
+const RT_GESTURE_UI_ALLOW = [
+  ".ejs_menu_bar",
+  ".ejs_settings_parent",
+  ".ejs_context_menu",
+  ".ejs_cheat_parent",
+  ".ejs_popup_container",
+  ".ejs_popup_box",
+  ".ejs_control_settings",
+  ".pad-editor",
+  ".save-prompt",
+  ".play-head",
+  ".play-side",
+  ".saves",
+  ".rt-fs-exit",
+  "button",
+  "input",
+  "select",
+  "textarea",
+  "label",
+  "a",
+  "[role=button]",
+  "[role=slider]",
+  "[contenteditable]",
+].join(",");
+
+function rtInPlayContext(target) {
+  if (fullscreenElement()) return true;
+  return !!(target && target.closest && target.closest(".play-stage"));
+}
+
+function rtGestureUIAllowed(target) {
+  return !!(target && target.closest && target.closest(RT_GESTURE_UI_ALLOW));
+}
+
+function rtBlockGesture(e) {
+  if (!e.cancelable) return;
+  if (!rtInPlayContext(e.target)) return;
+  if (rtGestureUIAllowed(e.target)) return;
+  e.preventDefault();
+}
+
+// touchmove 必须是非 passive，才能在 WebView 里真正取消滚动/下拉刷新/下滑退全屏。
+for (const name of ["touchmove", "gesturestart", "gesturechange", "gestureend"]) {
+  document.addEventListener(name, rtBlockGesture, { capture: true, passive: false });
+}
+// 长按弹菜单 / 选中文本 / 拖动元素 / 双击缩放 / Ctrl+滚轮缩放
+for (const name of ["contextmenu", "selectstart", "dragstart", "dblclick", "wheel"]) {
+  document.addEventListener(name, rtBlockGesture, { capture: true, passive: false });
 }
 
 function fmtTime(ms) {
@@ -566,24 +748,31 @@ async function prepareRomCache(game, version, url) {
   return { blob: got.blob };
 }
 
-/** 从 saves 里挑最新的一条（SRAM 与即时存档一起比较 updatedAt）。 */
+/**
+ * 选出启动时要恢复的存档。
+ *
+ * 实证结论（1.1.2-4 实机复测）：auto.sram 由 60 秒自动存档不断刷新，
+ * mtime 永远比手动即时存档新；但 GBA 等核心在 callMain 之后并不保证重读
+ * SRAM 文件，于是「按时间挑最新」几乎总是挑到不可靠的 SRAM，表现为
+ * 首次进入从头开始。手动存一次即时存档后，state 变成最新，走
+ * gm.loadState() 才可靠。
+ *
+ * 因此策略改为：只要存在任何即时存档（state），就选其中最新的一条；
+ * 没有任何 state 时才退回 SRAM。SRAM 的启动恢复也已改为「启动后写到
+ * 核心真实路径并 loadSaveFiles()」，不再依赖启动前预写。
+ */
 function pickLatestSave(saves) {
+  if (!saves) return null;
   let best = null;
-  const consider = (item, kind) => {
-    if (!item || !Number.isFinite(item.updatedAt)) return;
-    if (!best || item.updatedAt > best.updatedAt) {
-      best = {
-        kind,
-        slot: kind === "sram" ? "auto" : item.slot,
-        updatedAt: item.updatedAt,
-      };
-    }
-  };
-  if (saves) {
-    consider(saves.sram, "sram");
-    for (const st of saves.states || []) consider(st, "state");
+  for (const st of saves.states || []) {
+    if (!st || !Number.isFinite(st.updatedAt)) continue;
+    if (!best || st.updatedAt > best.updatedAt) best = st;
   }
-  return best;
+  if (best) return { kind: "state", slot: best.slot, updatedAt: best.updatedAt };
+  if (saves.sram && Number.isFinite(saves.sram.updatedAt)) {
+    return { kind: "sram", slot: "auto", updatedAt: saves.sram.updatedAt };
+  }
+  return null;
 }
 
 function saveLabel(pending) {
@@ -643,7 +832,58 @@ function askLoadSave(pending) {
     card.append(title, desc, actions);
     mask.appendChild(card);
     document.body.appendChild(mask);
-    yesBtn.focus();
+    // 桌面窗口化时聚焦主按钮方便键盘操作；触屏 / 全屏下绝不主动聚焦，
+    // 避免 WebView 把全屏内的焦点变化当成「正在输入」。
+    if (rtProgrammaticFocusAllowed()) {
+      try { yesBtn.focus({ preventScroll: true }); } catch {}
+    }
+  });
+}
+
+/** 通用二次确认弹窗（沿用存档询问的样式与可访问性）。 */
+function askConfirm(titleText, descText, okText) {
+  return new Promise((resolve) => {
+    const mask = document.createElement("div");
+    mask.className = "save-prompt";
+
+    const card = document.createElement("div");
+    card.className = "save-prompt-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+
+    const title = document.createElement("h2");
+    title.textContent = titleText;
+
+    const desc = document.createElement("p");
+    desc.textContent = descText;
+
+    const actions = document.createElement("div");
+    actions.className = "save-prompt-actions";
+
+    const noBtn = document.createElement("button");
+    noBtn.type = "button";
+    noBtn.className = "btn";
+    noBtn.textContent = "取消";
+
+    const yesBtn = document.createElement("button");
+    yesBtn.type = "button";
+    yesBtn.className = "btn primary";
+    yesBtn.textContent = okText || "确定";
+
+    const decide = (yes) => {
+      mask.remove();
+      resolve(yes);
+    };
+    noBtn.addEventListener("click", () => decide(false));
+    yesBtn.addEventListener("click", () => decide(true));
+
+    actions.append(noBtn, yesBtn);
+    card.append(title, desc, actions);
+    mask.appendChild(card);
+    document.body.appendChild(mask);
+    if (rtProgrammaticFocusAllowed()) {
+      try { yesBtn.focus({ preventScroll: true }); } catch {}
+    }
   });
 }
 
@@ -672,34 +912,187 @@ async function waitEmulatorRunning(gm, timeoutMs) {
   return emulatorFrameCount(gm) > 0;
 }
 
+/** 逐字节比较两份存档，用于「写进虚拟 FS 后再读回校验」。 */
+function rtBytesEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/** FNV-1a 32 位哈希：判断 SRAM 是否真的变化，够快且无需 crypto。 */
+function rtHashBytes(data) {
+  let h = 2166136261;
+  for (let i = 0; i < data.length; i++) {
+    h ^= data[i];
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+/**
+ * 全 0x00 / 全 0xFF 的 SRAM 视为「尚未产生存档」。
+ * 这类内容上传只会把 auto.sram 的 mtime 刷成最新、污染选档，没有任何价值。
+ */
+function rtLooksBlankSram(data) {
+  if (!data || !data.length) return true;
+  const first = data[0];
+  if (first !== 0x00 && first !== 0xff) return false;
+  for (let i = 1; i < data.length; i++) {
+    if (data[i] !== first) return false;
+  }
+  return true;
+}
+
+/**
+ * libretro 核心把 SRAM 放在 /data/saves/<library_name>/ 下（例如 mGBA）。
+ * library_name 由核心自己决定，EJS 侧拿不到，这里给常见核心一个提示表，
+ * 仅用于「预写候选路径」；真正的权威路径永远以启动后的
+ * gm.getSaveFilePath() 为准。
+ */
+const RT_CORE_SAVE_DIRS = {
+  mgba: "mGBA",
+  gambatte: "Gambatte",
+  fceumm: "FCEUmm",
+  nestopia: "Nestopia",
+  snes9x: "Snes9x",
+  genesis_plus_gx: "Genesis Plus GX",
+  picodrive: "PicoDrive",
+  smsplus: "SMS Plus GX",
+  beetle_vb: "Beetle VB",
+  mupen64plus_next: "Mupen64Plus-Next",
+  melonds: "melonDS",
+  desmume2015: "DeSmuME 2015",
+};
+
+function rtSramPathKey() {
+  return `rt-sram-path:${gameId}:${state.core}`;
+}
+
+function rtCachedSramPath() {
+  try {
+    return localStorage.getItem(rtSramPathKey()) || "";
+  } catch {
+    return "";
+  }
+}
+
+function rtCacheSramPath(path) {
+  if (!path || !path.startsWith("/")) return;
+  state.sramPath = path;
+  try { localStorage.setItem(rtSramPathKey(), path); } catch {}
+}
+
+/** 从 EJS 的文件名推导 SRAM 主文件名（去掉 ROM 扩展名）。 */
+function rtSramStem(emu) {
+  let base = "";
+  try {
+    base = (emu && emu.getBaseFileName(true)) || "";
+  } catch {}
+  base = String(base || "").replace(/[#<$+%>!`&*'|{}/\\?"=@:^\r\n]/g, "").trim();
+  if (!base) base = state.game?.name || "";
+  return base.replace(/\.[^./\\]+$/, "");
+}
+
+/**
+ * 启动前预写 SRAM 的候选路径。getSaveFilePath() 在 callMain 之前经常是
+ * 空串；用「上次缓存到的真实路径 + 常见核心目录 + 文件名推导」兜底。
+ * 只有启动后 loadSaveFiles() 成功才算真正恢复，预写只是给会在 callMain
+ * 时读取文件的核心创造机会。
+ */
+function rtSramCandidates(gm, emu) {
+  const out = [];
+  const add = (p) => {
+    if (typeof p === "string" && p.startsWith("/") && !out.includes(p)) out.push(p);
+  };
+  try { add(gm.getSaveFilePath()); } catch {}
+  add(rtCachedSramPath());
+  const stem = rtSramStem(emu);
+  const ext = (emu && emu.saveFileExt) || "srm";
+  if (stem) {
+    add(`/data/saves/${stem}.${ext}`);
+    const dir = RT_CORE_SAVE_DIRS[state.core];
+    if (dir) add(`/data/saves/${dir}/${stem}.${ext}`);
+  }
+  return out;
+}
+
+/** 写入核心虚拟文件系统并读回校验；gm.writeFile 会自动创建父目录。 */
+function rtWriteSramAt(gm, path, data) {
+  try {
+    if (typeof gm.writeFile === "function") gm.writeFile(path, data);
+    else gm.FS.writeFile(path, data);
+    return rtBytesEqual(gm.FS.readFile(path), data);
+  } catch (err) {
+    console.warn("[save] SRAM 写入失败", path, err);
+    return false;
+  }
+}
+
 /**
  * SRAM 的处理：核心在启动时（callMain → retro_load_game）读取存档文件，
  * 启动之后再写文件并 refresh 并不总是能生效。因此在 gameManager 挂载好
  * 文件系统、但核心还没 startGame 的窗口里，把 NAS 上的 SRAM 直接写进
  * EJS 的虚拟文件系统，核心初始化时会自然读入。
  */
-function armSramPreload() {
-  const emu = window.EJS_emulator;
-  if (!emu || !emu.gameManager || emu.__rtSramHooked) return false;
+function armSramPreload(emu) {
+  emu = emu || window.EJS_emulator;
+  if (!emu) return false;
+  // 这里拿到的是最早的 EJS 实例（GameManager 构造时），顺带装好宿主聚焦门。
+  try { rtGuardHostFocus(emu); } catch {}
+  if (emu.__rtSramHooked) return true;
   emu.__rtSramHooked = true;
   const origStartGame = emu.startGame.bind(emu);
-  emu.startGame = function () {
-    const pending = state.pendingLoad;
-    if (state.loadOnStart && pending && pending.kind === "sram" && state.sramData && !state.sramApplied) {
-      try {
-        const gm = emu.gameManager;
-        const savePath = gm.getSaveFilePath();
-        // 核心还没初始化时 save_file_path 可能为空或不在 /data/saves 下，
-        // 那种情况留给启动后的兜底路径处理。
-        if (savePath && savePath.startsWith("/data/saves")) {
-          gm.FS.writeFile(savePath, state.sramData);
-          state.sramApplied = true;
-        }
-      } catch (err) {
-        console.warn("[save] SRAM 预写入失败，将在启动后重试", err);
+  const writeSram = () => {
+    if (!state.sramData || state.sramApplied) return false;
+    const gm = emu.gameManager;
+    if (!gm) return false;
+    // 核心还没初始化时 getSaveFilePath() 往往是空串；把候选路径都写一遍，
+    // 让会在 callMain 时读文件的核心有机会读到。写错路径只是多一个
+    // 无害的小文件，真正的恢复以启动后的 loadSaveFiles() 为准。
+    const candidates = rtSramCandidates(gm, emu);
+    let applied = false;
+    for (const path of candidates) {
+      if (rtWriteSramAt(gm, path, state.sramData)) {
+        applied = true;
+        console.info("[save] SRAM 预写入成功", path);
       }
     }
-    return origStartGame();
+    if (!applied) {
+      console.warn("[save] SRAM 预写入未命中任何候选路径，将在启动后强制加载");
+      return false;
+    }
+    state.sramApplied = true;
+    return true;
+  };
+  emu.startGame = function () {
+    const pending = state.pendingLoad;
+    const needSram =
+      state.loadOnStart && pending && pending.kind === "sram" && !state.sramApplied;
+    if (!needSram) return origStartGame();
+    /*
+     * 存档请求是独立于 ROM/核心下载的。ROM 命中本地缓存时核心会启动得很
+     * 快，SRAM 可能还没到；而 callMain 之后再写文件，不少核心不会重新读取，
+     * 表现就是「提示加载了，实际还是新游戏」。
+     * 开始存档的下载在弹提示时就已经发起，这里通常是立即完成；只有确实
+     * 没到才等一小会儿（最多 3 秒），超时就退回启动后兜底，不卡死启动。
+     */
+    const wait = state.sramData
+      ? Promise.resolve(state.sramData)
+      : withTimeout(
+          state.sramPromise ||
+            downloadSram().then((data) => {
+              state.sramData = data;
+              return data;
+            }),
+          3000,
+          "读取 SRAM"
+        ).catch(() => null);
+    return wait.then(() => {
+      writeSram();
+      return origStartGame();
+    });
   };
   return true;
 }
@@ -713,45 +1106,185 @@ function watchSramPreload() {
 }
 
 /**
+ * 在 EJS 暴露 EJS_GameManager 时包一层构造函数。
+ *
+ * EJS 的启动顺序是：downloadFiles() 里先 `new EJS_GameManager(...)`，紧接着
+ * 几个 await，最后才调用 `this.startGame()`。核心/ROM 命中缓存时这段窗口
+ * 可能只有几毫秒，50ms 的轮询经常来不及，导致预写入钩子错过第一次启动
+ * （表现就是「提示加载了存档，但核心启动时读不到」）。构造函数返回时
+ * gameManager 还没赋值，但 EJS 实例已经作为第二个参数传进来了，可以立刻
+ * 包住它的 startGame，保证一定赶在 downloadFiles 收尾之前挂好。
+ */
+function trapGameManagerConstructor() {
+  let Native = null;
+  let Wrapped = null;
+  try {
+    Object.defineProperty(window, "EJS_GameManager", {
+      configurable: true,
+      get() {
+        return Wrapped || Native;
+      },
+      set(fn) {
+        Native = fn;
+        Wrapped = fn;
+        if (typeof fn !== "function") return;
+        try {
+          Wrapped = class extends fn {
+            constructor(...args) {
+              super(...args);
+              try {
+                armSramPreload(args[1] || window.EJS_emulator);
+              } catch (err) {
+                console.warn("[save] SRAM 钩子安装失败，改用轮询兜底", err);
+              }
+            }
+          };
+        } catch (err) {
+          console.warn("[save] 无法包装 EJS_GameManager，改用轮询兜底", err);
+          Wrapped = fn;
+        }
+      },
+    });
+  } catch (err) {
+    console.warn("[save] 无法监听 EJS_GameManager，改用轮询兜底", err);
+  }
+}
+
+/** 轮询等待 EJS 的 gameManager 挂载；超时返回 null。 */
+function waitForGameManager(timeoutMs) {
+  return new Promise((resolve) => {
+    const startedAt = performance.now();
+    const tick = () => {
+      const gm = window.EJS_emulator?.gameManager;
+      if (gm) return resolve(gm);
+      if (performance.now() - startedAt >= timeoutMs) return resolve(null);
+      setTimeout(tick, 100);
+    };
+    tick();
+  });
+}
+
+function clearPendingLoadRetry() {
+  if (!state.loadRetryTimer) return;
+  clearTimeout(state.loadRetryTimer);
+  state.loadRetryTimer = 0;
+}
+
+/** gameManager 还没就绪时保留用户选择，延迟再试；不会消耗 loadOnStart。 */
+function schedulePendingLoadRetry(delay) {
+  if (state.loadRetryTimer || state.loadApplied || !state.loadOnStart) return;
+  state.loadRetryTimer = setTimeout(() => {
+    state.loadRetryTimer = 0;
+    applyPendingLoad();
+  }, delay);
+}
+
+// 启动读档失败后的重试间隔（毫秒）。网络抖动 / 慢链路 / 核心刚启动时
+// 一次失败很常见，重试 3 次（共 4 次尝试）后再判定失败。
+const STARTUP_LOAD_RETRY_DELAYS = [500, 1500, 3000];
+
+/**
  * 用户选择「加载并继续」后执行一次。
  * 只处理启动时的一次性加载；顶栏/菜单里的手动存读档不受影响。
+ *
+ * 关键约束：
+ *  - gameManager 未就绪不裸返回，保留 loadOnStart 并稍后重试；
+ *  - loadOnStart 只在「真正加载成功」后才消费，失败期间自动存档保持关闭；
+ *  - 每次写入（即时存档 / SRAM）都校验非空，SRAM 还要读回逐字节比对；
+ *  - 失败按退避重试，最终失败才提示；SRAM 最终失败会继续关闭自动存档，
+ *    避免 60 秒后拿新游戏的空存档覆盖 NAS 上的存档。
  */
 async function applyPendingLoad() {
   const pending = state.pendingLoad;
   if (!pending || state.loadApplied || state.loading) return;
-  if (!state.loadOnStart && !state.sramApplied) return;
-  const gm = window.EJS_emulator?.gameManager;
-  if (!gm) return;
+  if (!state.loadOnStart) return;
 
   state.loading = true;
-  state.loadOnStart = false; // 一次性，避免任何重复触发
   try {
-    if (pending.kind === "sram" && state.sramApplied) {
-      // 核心启动时已经读到预写入的存档，无需再写一次。
-      state.loadApplied = true;
-      toast("已加载存档，继续游戏");
+    const gm = await waitForGameManager(6000);
+    if (!gm) {
+      // 不消费用户选择，也不放开自动存档；EJS 稍后启动时再试。
+      state.startupLoadDone = false;
+      console.warn("[save] gameManager 未就绪，稍后重试加载存档");
+      schedulePendingLoadRetry(1500);
       return;
     }
+    if (state.loadApplied) return;
 
-    const running = await waitEmulatorRunning(gm, 3000);
-    if (!running) console.warn("[save] 等待核心首帧超时，仍尝试加载存档");
-
-    if (pending.kind === "state") {
-      const data = await downloadState(pending.slot);
-      gm.loadState(data);
-    } else {
-      const data = state.sramData || (await downloadSram());
-      if (!data || !data.length) throw new Error("存档为空");
-      gm.FS.writeFile(gm.getSaveFilePath(), data);
-      gm.loadSaveFiles();
+    /*
+     * 注意：这里绝不能因为 state.sramApplied（启动前预写成功）就直接返回。
+     * 预写只能证明「某个候选路径写进去了」，不能证明核心 callMain 时
+     * 读的是那个路径——1.1.2-4 实机上正是这里提前返回，导致提示加载成功
+     * 但游戏从头开始。现在一律等核心跑起来后，用真实 save_file_path
+     * 重新写入并 loadSaveFiles()。
+     */
+    if (pending.kind === "sram" && state.sramApplied) {
+      console.info("[save] 启动前已预写 SRAM，仍会在核心启动后按真实路径复核加载");
     }
-    state.loadApplied = true;
-    toast("已加载存档，继续游戏");
-  } catch (err) {
-    toast("加载存档失败：" + err.message);
+
+    let lastErr = null;
+    for (let attempt = 0; attempt <= STARTUP_LOAD_RETRY_DELAYS.length; attempt++) {
+      try {
+        const running = await waitEmulatorRunning(gm, 2500);
+        if (!running) console.warn("[save] 等待核心首帧超时，仍尝试加载存档");
+
+        if (pending.kind === "state") {
+          const data = await downloadState(pending.slot);
+          if (!data || !data.length) throw new Error("存档为空");
+          gm.loadState(data);
+        } else {
+          // 不复用可能已经 resolve 成 null 的 sramPromise：失败后直接重下。
+          let data = state.sramData;
+          if (!data || !data.length) {
+            data = await downloadSram();
+            if (data && data.length) state.sramData = data;
+          }
+          if (!data || !data.length) throw new Error("存档为空或读取失败");
+          // 优先真实路径；核心刚启动、save_file_path 还没就绪时退回缓存/推导路径。
+          const candidates = rtSramCandidates(gm, window.EJS_emulator);
+          let savePath = "";
+          for (const p of candidates) {
+            if (rtWriteSramAt(gm, p, data)) {
+              savePath = p;
+              break;
+            }
+          }
+          if (!savePath) throw new Error("写入核心虚拟文件系统校验失败");
+          // 写文件之后必须让核心重新读取；否则内存里仍是启动时的空 SRAM。
+          gm.loadSaveFiles();
+          rtCacheSramPath(savePath);
+          state.sramData = data;
+          state.lastSramHash = rtHashBytes(data);
+        }
+
+        state.loadApplied = true;
+        state.loadOnStart = false;
+        state.startupLoadDone = true;
+        clearPendingLoadRetry();
+        toast("已加载存档，继续游戏");
+        return;
+      } catch (err) {
+        lastErr = err;
+        console.warn(`[save] 启动读档第 ${attempt + 1} 次失败`, err);
+        if (attempt < STARTUP_LOAD_RETRY_DELAYS.length) {
+          await new Promise((r) => setTimeout(r, STARTUP_LOAD_RETRY_DELAYS[attempt]));
+        }
+      }
+      if (state.loadApplied) return;
+    }
+
+    state.loadOnStart = false;
+    if (pending.kind === "state") {
+      // 即时存档加载失败不影响 SRAM，自动存档可以放开。
+      state.startupLoadDone = true;
+      toast("加载存档失败：" + (lastErr?.message || "未知错误"));
+    } else {
+      // SRAM 没恢复成功，继续关闭自动存档以保护 NAS 上的存档。
+      state.startupLoadDone = false;
+      toast("加载存档失败，已暂停自动存档以保护云端存档：" + (lastErr?.message || "未知错误"));
+    }
   } finally {
     state.loading = false;
-    state.startupLoadDone = true;
   }
 }
 
@@ -805,6 +1338,17 @@ function renderSaves() {
     }
     box.appendChild(el);
   }
+  renderRecovery();
+}
+
+/** 侧栏「误触恢复」：有隐藏备份时才显示，不占正常存档列表。 */
+function renderRecovery() {
+  const sec = $("#recovery-section");
+  if (!sec) return;
+  const info = state.saves && state.saves.backup;
+  sec.hidden = !info;
+  const timeEl = $("#recovery-time");
+  if (timeEl) timeEl.textContent = info ? fmtTime(info.updatedAt) : "";
 }
 
 async function reloadSaves() {
@@ -833,18 +1377,155 @@ async function downloadState(slot) {
 }
 
 async function uploadSram(data) {
-  if (!data || !data.length) return;
-  await fetch(api(`/api/games/${gameId}/save/auto`), {
+  if (!data || !data.length) return false;
+  // 空白 SRAM 不传：只会把 auto.sram 的 mtime 刷成最新，干扰选档。
+  if (rtLooksBlankSram(data)) return false;
+  const hash = rtHashBytes(data);
+  // 内容没变不重复上传：同样会无意义地推进 mtime。
+  if (hash === state.lastSramHash) return false;
+  const res = await fetch(api(`/api/games/${gameId}/save/auto`), {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
     body: data,
   });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  state.lastSramHash = hash;
+  return true;
 }
 
 async function downloadSram() {
   const res = await fetch(api(`/api/games/${gameId}/save/auto`));
   if (!res.ok) return null;
   return new Uint8Array(await res.arrayBuffer());
+}
+
+// ---------------------------------------------------------------- 误触读档兜底
+
+/**
+ * 紧急备份：任何「用云端存档覆盖当前运行进度」的操作之前，先把当前
+ * 核心状态写到隐藏的 backup.state。读档前备份失败就取消读档——数据
+ * 零丢失优先于操作成功。备份文件不参与正常存档列表。
+ */
+async function uploadBackup(data) {
+  if (!data || !data.length) throw new Error("当前进度为空");
+  const res = await fetch(api(`/api/games/${gameId}/backup`), {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: data,
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json().catch(() => null);
+}
+
+async function downloadBackup() {
+  const res = await fetch(api(`/api/games/${gameId}/backup`));
+  if (!res.ok) throw new Error(res.status === 404 ? "没有可恢复的备份" : "读取备份失败");
+  const data = new Uint8Array(await res.arrayBuffer());
+  if (!data.length) throw new Error("备份为空");
+  return data;
+}
+
+/** 取当前核心状态并上传备份；失败直接抛错，由调用方取消读档。 */
+async function captureCurrentState() {
+  const gm = window.EJS_emulator?.gameManager;
+  if (!gm) throw new Error("模拟器还没准备好");
+  const data = gm.getState();
+  if (!data || !data.length) throw new Error("无法读取当前进度");
+  await uploadBackup(data);
+  return data;
+}
+
+function undoToast(msg, backup) {
+  toast(msg, {
+    label: "撤销",
+    onClick: () => {
+      try {
+        window.EJS_emulator.gameManager.loadState(backup);
+        toast("已恢复误触前的进度");
+      } catch (err) {
+        toast("恢复失败：" + err.message);
+      }
+    },
+  });
+}
+
+/** 手动读即时存档（顶栏「读档」与游戏内菜单共用）。 */
+async function loadStateWithUndo(slot, okMsg) {
+  const gm = window.EJS_emulator?.gameManager;
+  if (!gm) return toast("模拟器还没准备好");
+  let backup;
+  try {
+    backup = await captureCurrentState();
+  } catch (err) {
+    return toast("无法备份当前进度，已取消读档：" + err.message);
+  }
+  try {
+    const data = await downloadState(slot);
+    gm.loadState(data);
+    reloadSaves().catch(() => {});
+    undoToast(okMsg, backup);
+  } catch (err) {
+    // 读档失败也不丢备份：侧栏「恢复」仍可找回读档前的进度。
+    toast("读档失败：" + err.message);
+  }
+}
+
+/** 手动读云端 SRAM（游戏内菜单的 load save）。 */
+async function loadSramWithUndo() {
+  const gm = window.EJS_emulator?.gameManager;
+  if (!gm) return toast("模拟器还没准备好");
+  let backup;
+  try {
+    backup = await captureCurrentState();
+  } catch (err) {
+    return toast("无法备份当前进度，已取消读档：" + err.message);
+  }
+  try {
+    const data = await downloadSram();
+    if (!data || !data.length) throw new Error("云端 SRAM 为空");
+    let savePath = "";
+    for (const p of rtSramCandidates(gm, window.EJS_emulator)) {
+      if (rtWriteSramAt(gm, p, data)) { savePath = p; break; }
+    }
+    if (!savePath) throw new Error("写入核心虚拟文件系统校验失败");
+    gm.loadSaveFiles();
+    rtCacheSramPath(savePath);
+    state.sramData = data;
+    state.lastSramHash = rtHashBytes(data);
+    reloadSaves().catch(() => {});
+    undoToast("已读取云端 SRAM", backup);
+  } catch (err) {
+    toast("读档失败：" + err.message);
+  }
+}
+
+/** 侧栏「恢复」：读取隐藏备份（误触读档前的状态）。 */
+async function restoreEmergencyBackup() {
+  const gm = window.EJS_emulator?.gameManager;
+  if (!gm) return toast("模拟器还没准备好");
+  const info = state.saves.backup;
+  if (!info) return toast("没有可恢复的备份");
+  const yes = await askConfirm(
+    "恢复误触前的进度",
+    `备份来自 ${fmtTime(info.updatedAt)}（执行读档前自动保存）。恢复会替换当前进度，是否继续？`,
+    "恢复"
+  );
+  if (!yes) return;
+  let data;
+  try {
+    data = await downloadBackup();
+  } catch (err) {
+    return toast("读取备份失败：" + err.message);
+  }
+  let current = null;
+  try { current = gm.getState(); } catch {}
+  try {
+    gm.loadState(data);
+    if (current && current.length) undoToast("已恢复备份进度", current);
+    else toast("已恢复备份进度");
+  } catch (err) {
+    toast("恢复失败：" + err.message);
+  }
 }
 
 // ---------------------------------------------------------------- EmulatorJS 挂钩
@@ -862,14 +1543,7 @@ window.EJS_onSaveState = async function (e) {
 
 /** 由 loader.js 调用：读取即时存档（无参数，需要自己取） */
 window.EJS_onLoadState = async function () {
-  try {
-    const data = await downloadState("quick");
-    const gm = window.EJS_emulator.gameManager;
-    gm.loadState(data);
-    toast("已读取即时存档");
-  } catch (err) {
-    toast("读档失败：" + err.message);
-  }
+  await loadStateWithUndo("quick", "已读取即时存档");
 };
 
 /** 游戏内 SRAM 保存 */
@@ -885,15 +1559,7 @@ window.EJS_onSaveSave = async function (e) {
 
 /** 游戏内 SRAM 读取 */
 window.EJS_onLoadSave = async function () {
-  try {
-    const data = await downloadSram();
-    if (!data) return;
-    const gm = window.EJS_emulator.gameManager;
-    gm.FS.writeFile(gm.getSaveFilePath(), data);
-    gm.loadSaveFiles();
-  } catch (err) {
-    console.warn("sram download failed", err);
-  }
+  await loadSramWithUndo();
 };
 
 // ---------------------------------------------------------------- 音频解锁
@@ -1113,12 +1779,56 @@ function stopPadTouch(e) {
   // 编辑器现在挂在 #game（当前全屏元素）里面，按钮/滑杆也在 #game 内；
   // 若一并 preventDefault，浏览器不会给「完成/重置」合成 click，按钮就失灵。
   if (e.target.closest(".pad-editor")) return;
-  e.preventDefault();
+  // 编辑态以 Pointer Events 为主事件流，这里只负责挡住 EJS 的 touch 监听，
+  // 所以只 stopPropagation。只有 touchmove 需要 preventDefault（阻止页面
+  // 滚动/回弹），touchstart/touchend 的默认动作要留给浏览器合成 click 和
+  // 指针事件，否则会和 pointermove 抢事件、加剧拖拽迟滞。
+  if (e.type === "touchmove" && e.cancelable) e.preventDefault();
   e.stopPropagation();
+}
+
+// 拖拽期间的指针合并：pointermove 只记坐标，每帧最多 applyPadItem/fitCanvas
+// 一次。原来每个 pointermove 都同步写样式（拖画面还同步跑 fitCanvas 的
+// getBoundingClientRect 读写），WebView 高采样率下主线程会积压，体感就是
+// 「不跟手」。
+let padMoveRaf = 0;
+
+function cancelPadMoveFrame() {
+  if (!padMoveRaf) return;
+  cancelAnimationFrame(padMoveRaf);
+  padMoveRaf = 0;
+}
+
+/** 把最新的指针坐标落到元素/画面上。只由 rAF 回调或松手前的 flush 调用。 */
+function applyPadMoveFrame() {
+  if (canvasDrag) {
+    canvasDrag.dx = canvasDrag.baseDx + (canvasDrag.lastX - canvasDrag.sx);
+    canvasDrag.dy = canvasDrag.baseDy + (canvasDrag.lastY - canvasDrag.sy);
+    canvasAdjustDraft = {
+      scale: canvasDrag.scale,
+      dx: canvasDrag.dx,
+      dy: canvasDrag.dy,
+    };
+    fitCanvas();
+    return;
+  }
+  if (!padDrag) return;
+  padDrag.dx = padDrag.baseDx + (padDrag.lastX - padDrag.sx);
+  padDrag.dy = padDrag.baseDy + (padDrag.lastY - padDrag.sy);
+  applyPadItem(padDrag.sel, { dx: padDrag.dx, dy: padDrag.dy, scale: padDrag.scale });
+}
+
+function schedulePadMoveFrame() {
+  if (padMoveRaf) return;
+  padMoveRaf = requestAnimationFrame(() => {
+    padMoveRaf = 0;
+    applyPadMoveFrame();
+  });
 }
 
 function onPadPointerDown(e) {
   if (!padEdit) return;
+  if (padDrag || canvasDrag) return;
   if (e.target.closest && e.target.closest(".pad-editor")) return;
   const hit = findPadItem(e.target);
   if (hit) {
@@ -1131,14 +1841,21 @@ function onPadPointerDown(e) {
     padEdit.range.value = String(cfg.scale);
     padDrag = {
       sel: hit.item.sel,
+      el: hit.el,
+      pointerId: e.pointerId,
       sx: e.clientX,
       sy: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
       baseDx: cfg.dx,
       baseDy: cfg.dy,
       dx: cfg.dx,
       dy: cfg.dy,
       scale: cfg.scale,
     };
+    // 捕获指针：手指快速移动或短暂离开按键范围时事件不再丢失/落到别的元素，
+    // 拖拽不会「跟到一半断掉」。
+    try { hit.el.setPointerCapture(e.pointerId); } catch {}
     return;
   }
   // 没命中任何手柄按键，才把按下位置当成「拖画面」；手柄优先级更高。
@@ -1154,8 +1871,11 @@ function onPadPointerDown(e) {
   }
   canvasDrag = {
     el: cv,
+    pointerId: e.pointerId,
     sx: e.clientX,
     sy: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
     baseDx: adj.dx,
     baseDy: adj.dy,
     dx: adj.dx,
@@ -1164,38 +1884,47 @@ function onPadPointerDown(e) {
   };
   canvasAdjustDraft = { scale: adj.scale, dx: adj.dx, dy: adj.dy };
   cv.classList.add("canvas-dragging");
+  try { cv.setPointerCapture(e.pointerId); } catch {}
   padEdit.selected = null;
   syncPadSelection();
 }
 
 function onPadPointerMove(e) {
-  if (canvasDrag) {
-    e.preventDefault();
-    canvasDrag.dx = canvasDrag.baseDx + (e.clientX - canvasDrag.sx);
-    canvasDrag.dy = canvasDrag.baseDy + (e.clientY - canvasDrag.sy);
-    canvasAdjustDraft = {
-      scale: canvasDrag.scale,
-      dx: canvasDrag.dx,
-      dy: canvasDrag.dy,
-    };
-    fitCanvas();
-    return;
-  }
-  if (!padDrag) return;
+  const drag = canvasDrag || padDrag;
+  if (!drag) return;
+  // 只认开启本次拖拽的那根手指，避免多指触摸时坐标互相打架。
+  if (drag.pointerId != null && e.pointerId !== drag.pointerId) return;
   e.preventDefault();
-  padDrag.dx = padDrag.baseDx + (e.clientX - padDrag.sx);
-  padDrag.dy = padDrag.baseDy + (e.clientY - padDrag.sy);
-  applyPadItem(padDrag.sel, { dx: padDrag.dx, dy: padDrag.dy, scale: padDrag.scale });
+  drag.lastX = e.clientX;
+  drag.lastY = e.clientY;
+  schedulePadMoveFrame();
 }
 
-function onPadPointerUp() {
+/** pointercancel / lostpointercapture：把这一帧没来得及应用的最后坐标补上并收尾。 */
+function onPadPointerLost(e) {
+  if (canvasDrag && e.pointerId === canvasDrag.pointerId) {
+    onPadPointerUp(e);
+  } else if (padDrag && e.pointerId === padDrag.pointerId) {
+    onPadPointerUp(e);
+  }
+}
+
+function onPadPointerUp(e) {
   if (canvasDrag) {
-    canvasDrag.el?.classList.remove("canvas-dragging");
+    if (e && e.pointerId != null && canvasDrag.pointerId != null &&
+        e.pointerId !== canvasDrag.pointerId) return;
     const drag = canvasDrag;
+    cancelPadMoveFrame();
+    // 先补齐最后一次 pointermove 的坐标，松手位置才不会落后一帧。
+    drag.lastX = Number.isFinite(drag.lastX) ? drag.lastX : drag.sx;
+    drag.lastY = Number.isFinite(drag.lastY) ? drag.lastY : drag.sy;
+    applyPadMoveFrame();
     canvasDrag = null;
-    // 先按 draft 重算一次，让 lastCanvasFit 记下夹紧后的真实中心；
-    // 持久化有效位移而不是手指的原始位移，换窗口尺寸时就不会把画面带出界。
-    fitCanvas();
+    drag.el?.classList.remove("canvas-dragging");
+    try { drag.el?.releasePointerCapture?.(drag.pointerId); } catch {}
+    // fitCanvas 已经按 draft 夹紧并写入了样式，lastCanvasFit 就是夹紧后的
+    // 真实中心；直接持久化有效位移即可。原来这里松手要连跑两次 fitCanvas，
+    // 现在合并成一次。
     const adj = loadCanvasAdjust();
     if (lastCanvasFit) {
       adj.dx = lastCanvasFit.cx - lastCanvasFit.autoCx;
@@ -1206,14 +1935,21 @@ function onPadPointerUp() {
     }
     saveCanvasAdjust(adj);
     canvasAdjustDraft = null;
-    fitCanvas();
     return;
   }
   if (!padDrag) return;
-  const layout = loadPadLayout();
-  layout[padDrag.sel] = { dx: padDrag.dx, dy: padDrag.dy, scale: padDrag.scale };
-  savePadLayout(layout);
+  if (e && e.pointerId != null && padDrag.pointerId != null &&
+      e.pointerId !== padDrag.pointerId) return;
+  const drag = padDrag;
+  cancelPadMoveFrame();
+  drag.lastX = Number.isFinite(drag.lastX) ? drag.lastX : drag.sx;
+  drag.lastY = Number.isFinite(drag.lastY) ? drag.lastY : drag.sy;
+  applyPadMoveFrame();
   padDrag = null;
+  try { drag.el?.releasePointerCapture?.(drag.pointerId); } catch {}
+  const layout = loadPadLayout();
+  layout[drag.sel] = { dx: drag.dx, dy: drag.dy, scale: drag.scale };
+  savePadLayout(layout);
   // 拖动结束后按新的按键位置重新给画面让位
   scheduleFitCanvas(60);
 }
@@ -1377,11 +2113,13 @@ function openPadEditor() {
     scheduleFitCanvas(0);
   });
 
-  // 编辑时拦住游戏输入（EmulatorJS 监听的是 touch 事件）
+  // 编辑时拦住游戏输入（EmulatorJS 监听的是 touch 事件）。
+  // 指针事件是唯一拖拽事件流；touch 监听只用于挡住 EJS，不再参与拖拽计算。
   document.addEventListener("pointerdown", onPadPointerDown, true);
-  document.addEventListener("pointermove", onPadPointerMove, true);
+  document.addEventListener("pointermove", onPadPointerMove, { capture: true, passive: false });
   document.addEventListener("pointerup", onPadPointerUp, true);
   document.addEventListener("pointercancel", onPadPointerUp, true);
+  document.addEventListener("lostpointercapture", onPadPointerLost, true);
   document.addEventListener("touchstart", stopPadTouch, { capture: true, passive: false });
   document.addEventListener("touchmove", stopPadTouch, { capture: true, passive: false });
   document.addEventListener("touchend", stopPadTouch, { capture: true, passive: false });
@@ -1397,12 +2135,14 @@ function closePadEditor() {
   document.removeEventListener("pointermove", onPadPointerMove, true);
   document.removeEventListener("pointerup", onPadPointerUp, true);
   document.removeEventListener("pointercancel", onPadPointerUp, true);
+  document.removeEventListener("lostpointercapture", onPadPointerLost, true);
   document.removeEventListener("touchstart", stopPadTouch, true);
   document.removeEventListener("touchmove", stopPadTouch, true);
   document.removeEventListener("touchend", stopPadTouch, true);
   document.removeEventListener("touchcancel", stopPadTouch, true);
   padEdit.box.remove();
   padEdit = null;
+  cancelPadMoveFrame();
   padDrag = null;
   canvasDrag?.el?.classList.remove("canvas-dragging");
   canvasDrag = null;
@@ -1477,7 +2217,7 @@ function armMenuPadButton() {
   }, 500);
 }
 
-const START_HINT = "点击「开始游戏」启动 · 声音需要一次点击才能开启";
+const START_HINT = "正在自动启动 · 若没有声音，点一下画面即可开启";
 
 function showStartHint() {
   if ($("#start-hint")) return;
@@ -1497,6 +2237,79 @@ function setStartHint(text) {
 
 function hideStartHint() {
   $("#start-hint")?.remove();
+}
+
+// ---------------------------------------------------------------- 自动启动
+
+/*
+ * 不再让用户点 EJS 的「开始游戏」。
+ *
+ * 实现方式是「隐藏按钮 + 程序化点击」而不是 EJS_startOnLoaded = true：
+ *  - 有存档询问时，用户点「加载并继续」本身就是一次手势，点击发生在这个
+ *    回答之后，WebAudio 的粘性用户激活仍有效；
+ *  - 同时保留启动前预写 SRAM 的窗口（自动启动不能早于用户回答）；
+ *  - 没有存档时直接自动启动，音频若被挂起，由 ensureAudio 提示点画面开启。
+ * 自动点击失败（按钮迟迟不出现）时 12 秒后把按钮显示出来兜底。
+ */
+function rtStartButton() {
+  return document.querySelector("#game .ejs_start_button");
+}
+
+function canAutoStart() {
+  return state.loadAnswered || !state.pendingLoad;
+}
+
+function revealStartButton() {
+  const host = $("#game");
+  if (host) host.classList.remove("rt-autostart");
+}
+
+function clickStartButton() {
+  if (state.autoStartClicked) return true;
+  const btn = rtStartButton();
+  if (!btn) return false;
+  state.autoStartClicked = true;
+  clearTimeout(state.autoStartTimer);
+  state.autoStartTimer = 0;
+  try {
+    btn.click();
+    console.info("[start] 已自动开始游戏");
+  } catch (err) {
+    console.warn("[start] 自动点击开始失败", err);
+    state.autoStartClicked = false;
+    revealStartButton();
+    return false;
+  }
+  return true;
+}
+
+function scheduleAutoStartFallback() {
+  if (state.autoStartTimer) return;
+  state.autoStartTimer = setTimeout(() => {
+    state.autoStartTimer = 0;
+    if (state.emulatorReady || state.autoStartClicked || !canAutoStart()) return;
+    revealStartButton();
+    if (rtStartButton()) toast("自动启动未完成，请点「开始游戏」");
+    else toast("模拟器启动较慢，请稍候…");
+  }, 12000);
+}
+
+function maybeAutoStart() {
+  if (!canAutoStart()) return;
+  if (!clickStartButton()) scheduleAutoStartFallback();
+}
+
+/** 轮询等待 EJS 创建开始按钮；用户回答存档询问后才允许点击。 */
+function armAutoStart() {
+  const timer = setInterval(() => {
+    if (state.autoStartClicked || state.emulatorReady) {
+      clearInterval(timer);
+      return;
+    }
+    if (!canAutoStart()) return;
+    if (clickStartButton()) clearInterval(timer);
+  }, 100);
+  setTimeout(() => clearInterval(timer), 180000);
 }
 
 // ---------------------------------------------------------------- 画面尺寸
@@ -1667,12 +2480,61 @@ function scheduleFitCanvas(delay = 150) {
 
 window.addEventListener("resize", () => scheduleFitCanvas(150));
 window.addEventListener("orientationchange", () => setTimeout(fitCanvas, 300));
+
+/**
+ * 全屏时必须保留一个自己的「退出全屏」入口：手势被拦截后，不能再指望
+ * 飞牛浏览器自带的下滑手势退出；EJS 菜单也可能被收起。按钮挂进全屏
+ * 元素内部（top layer 只渲染全屏元素的后代），退出全屏时移除。
+ */
+function rtSyncFullscreenExitButton() {
+  const host = document.getElementById("game");
+  if (!host) return;
+  let btn = host.querySelector(".rt-fs-exit");
+  if (!fullscreenElement()) {
+    if (btn) btn.remove();
+    return;
+  }
+  if (btn) return;
+  btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "rt-fs-exit";
+  btn.setAttribute("aria-label", "退出全屏");
+  btn.innerHTML =
+    '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">' +
+    '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" ' +
+    'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" ' +
+    'stroke-linejoin="round"/></svg><span>退出全屏</span>';
+  // 不要让按下事件冒泡到 EJS 的宿主监听（会聚焦 #game / 收起菜单）
+  for (const name of ["pointerdown", "mousedown", "touchstart"]) {
+    btn.addEventListener(name, (e) => e.stopPropagation(), { passive: true });
+  }
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (exit) {
+      try { exit.call(document); } catch {}
+    }
+    rtUnlockOrientation();
+  });
+  host.appendChild(btn);
+}
 // 进入/退出全屏后可用区（刘海、手柄位置）会变，重新量一次。
 // 全屏元素切换时把已经打开的布局编辑器搬进新的顶层元素：
 // 全屏只渲染 top layer 里的内容，留在外面会让编辑条「消失」，点击落到
 // EJS 菜单/退出按钮上，用户看到的就是「调布局却弹退出全屏」。
 function onFullscreenChange() {
   scheduleFitCanvas(120);
+  // 方向：进入全屏统一锁横屏（顶栏按钮、EJS 菜单、脚本调用三条路径都覆盖），
+  // 退出全屏立即解锁，避免系统手势退出后把方向锁留给下一次会话。
+  if (fullscreenElement()) {
+    rtLockLandscape();
+    // 有的 WebView 要等全屏动画结束才接受锁定，补一次。
+    setTimeout(rtLockLandscape, 250);
+  } else {
+    rtUnlockOrientation();
+  }
+  rtSyncFullscreenExitButton();
   // 全屏切换时如果焦点还停在输入控件上，部分手机会立刻弹「是否退出全屏」，
   // 进入全屏前先释放焦点（#game 这类 tabindex=-1 的宿主不处理，键盘仍可用）。
   const active = document.activeElement;
@@ -1696,9 +2558,15 @@ document.addEventListener("webkitfullscreenchange", onFullscreenChange);
 window.EJS_onGameStart = function () {
   state.emulatorReady = true;
   recordRecentGame();
+  // 兜底再装一次宿主聚焦门（正常已在 GameManager 构造时装好）。
+  try { rtGuardHostFocus(); } catch {}
   // 没有待加载的存档时，自动存档立即可用；有待加载的则在加载流程结束后放开，
   // 避免「加载失败 → 60 秒后拿新游戏的空 SRAM 覆盖 NAS 上的存档」。
-  if (!state.pendingLoad || !state.loadOnStart) state.startupLoadDone = true;
+  // 注意「用户还没回答」也必须保持关闭：不能因为 onGameStart 先到就把门打开。
+  if (!state.pendingLoad || state.loadApplied ||
+      (state.loadAnswered && !state.loadOnStart)) {
+    state.startupLoadDone = true;
+  }
   startAutoSave();
   hideStartHint();
   // gameManager 此时已就绪；核心首帧初始化完成后再灌入 NAS 存档
@@ -1797,21 +2665,40 @@ async function boot() {
   state.pendingLoad = pickLatestSave(state.saves);
   state.loadOnStart = false;
   if (state.pendingLoad) {
-    // SRAM 提前下载：点「开始游戏」后要赶在核心 callMain 之前写入文件系统
+    // SRAM 提前下载：点「开始游戏」后要赶在核心 callMain 之前写入文件系统。
+    // 复用同一个 Promise，armSramPreload 里就不用再发一次请求。
     if (state.pendingLoad.kind === "sram") {
-      downloadSram()
-        .then((data) => { state.sramData = data; })
-        .catch(() => {});
+      state.sramPromise = downloadSram()
+        .then((data) => {
+          state.sramData = data;
+          return data;
+        })
+        .catch(() => null);
     }
     askLoadSave(state.pendingLoad).then((yes) => {
+      state.loadAnswered = true;
       state.loadOnStart = yes;
-      if (!yes) state.startupLoadDone = true;
+      if (!yes) {
+        state.startupLoadDone = true;
+        clearPendingLoadRetry();
+      }
+      // 用户在游戏启动后才点「加载并继续」时，EJS_onGameStart 可能已经把
+      // startupLoadDone 提前放开；这里重新关门，防止自动存档在加载完成前
+      // 用新游戏的空 SRAM 覆盖 NAS 上的存档。
+      else if (!state.loadApplied) state.startupLoadDone = false;
       // 用户思考时间可能比加载核心还长：若此时游戏已经启动，
       // EJS_onGameStart 里的那次调用已经错过了，这里补一次。
       if (yes && state.emulatorReady) applyPendingLoad();
+      // 回答完才自动启动：这次点击本身是手势，音频解锁更可靠；
+      // 同时也保证「加载并继续」的预写 SRAM 赶在核心 callMain 之前。
+      maybeAutoStart();
     });
   } else {
+    state.loadAnswered = true;
     state.startupLoadDone = true;
+    // 没有存档询问时直接自动启动；首次进入没有用户手势，音频若被挂起
+    // 由 ensureAudio 提示「点击画面以启用声音」。
+    maybeAutoStart();
   }
 
   // BIOS（可选）
@@ -1862,9 +2749,9 @@ async function boot() {
   window.EJS_gameUrl = emuGameUrl;
   window.EJS_pathtodata = "emulatorjs/";
   window.EJS_language = "zh-CN";
-  // 关键：不要自动启动。自动启动发生在页面加载时，浏览器还没有任何用户手势，
-  // AudioContext 会被挂起，而核心主循环依赖音频时钟，导致手机端卡在第一帧且无声。
-  // 交给 EmulatorJS 的「开始游戏」按钮，由用户点击产生手势。
+  // 不用 EJS 自己的 startOnLoad：它在页面加载时就启动，既拿不到用户手势，
+  // 也会早于存档询问的作答。这里保持按钮模式，但由 play.js 在用户回答
+  // 存档询问后程序化点击（按钮被 CSS 隐藏），见 maybeAutoStart / armAutoStart。
   window.EJS_startOnLoaded = false;
   window.EJS_startButtonName = "开始游戏";
   // 开启 EJS 的 IndexedDB 缓存（ROM/核心），省掉低带宽下的重复下载；
@@ -1873,7 +2760,19 @@ async function boot() {
   window.EJS_disableDatabases = !wantRomCache;
   window.EJS_CacheLimit = wantRomCache ? 64 * 1024 * 1024 : 0;
   window.EJS_disableLocalStorage = false;
+  /*
+   * 触屏设备禁止 EJS 自动聚焦 #game。
+   * EJS 会在核心启动、画布 mousedown/touchstart、全屏切换三处调用
+   * parent.focus()。Android WebView 会把全屏里的焦点变化当成「正在输入」，
+   * 偶发弹「检测到你在输入，是否退出全屏」——这正是那个提示的残留来源。
+   * 桌面端必须保留自动聚焦：EJS 的键盘监听挂在 #game 上，不聚焦收不到键。
+   */
+  window.EJS_noAutoFocus = rtTouchCapable();
   window.EJS_defaultOptions = { "save-state-location": "browser" };
+  // 精简包只附带 plain WebGL2 变体的核心。固定 WebGL2 开启、线程关闭，
+  // 避免 EJS 去请求本地不存在的 *-legacy / *-thread 文件而回退到外网 CDN。
+  window.EJS_defaultOptions["webgl2Enabled"] = "enabled";
+  window.EJS_defaultOptions["ejs_threads"] = "disabled";
   // 手机（触屏）上给 mGBA 开自动跳帧：CPU 跟不上时丢渲染帧保音频，
   // 画面会略顿但声音不爆。桌面/键鼠不启用，保持满帧。
   const touchOnly = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
@@ -1897,7 +2796,7 @@ async function boot() {
   // SharedArrayBuffer 时会加载 mGBA 的 *-thread-wasm；手机上音频线程独立后
   // 爆音和掉帧会明显减少。注意必须用 crossOriginIsolated 判断：COOP/COEP 在
   // http://局域网IP 下会被浏览器忽略，此时 EJS_threads=true 会直接报错。
-  window.EJS_threads = state.core === "mgba" && window.crossOriginIsolated === true;
+  window.EJS_threads = false;
   if (biosUrl) window.EJS_biosUrl = biosUrl;
 
   // 往 EmulatorJS 右上角汉堡菜单里加一个「布局」入口。
@@ -1906,9 +2805,15 @@ async function boot() {
   // 分支永远走不到，自定义项会被丢掉。所以这里等菜单栏建好后自己追加。
   armMenuPadButton();
 
-  // 挂 SRAM 预加载钩子：等 gameManager 建好（核心下载完成）后包住 startGame，
-  // 在核心初始化前把 NAS 存档写入虚拟文件系统。
+  // 挂 SRAM 预加载钩子：优先在 EJS_GameManager 构造时同步包住 startGame，
+  // 避免轮询错过「gameManager 建好 → 真正启动」之间的短窗口；轮询留作兜底。
+  trapGameManagerConstructor();
   watchSramPreload();
+
+  // 自动启动：先隐藏 EJS 的开始按钮，轮询等它创建后程序化点击。
+  const host = $("#game");
+  if (host) host.classList.add("rt-autostart");
+  armAutoStart();
 
   // NAS 上的布局/画面偏好可能比页面晚一点到达：到达后补一次应用
   // （核心启动前元素还不存在时是空操作，不会影响启动）。
@@ -1972,14 +2877,9 @@ $("#save-state").addEventListener("click", async () => {
     toast("存档失败：" + e.message);
   }
 });
-$("#load-state").addEventListener("click", async () => {
-  try {
-    const data = await downloadState("1");
-    window.EJS_emulator.gameManager.loadState(data);
-    toast("已读取存档位 1");
-  } catch (e) {
-    toast("读档失败：" + e.message);
-  }
+$("#load-state").addEventListener("click", () => {
+  loadStateWithUndo("1", "已读取存档位 1");
 });
+$("#recovery-restore")?.addEventListener("click", restoreEmergencyBackup);
 
 boot().catch((e) => showStageMsg("加载失败：" + e.message));

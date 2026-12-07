@@ -291,6 +291,8 @@ async function loadGames() {
 async function loadMe() {
   try {
     state.me = await fetchJSON("/api/me");
+    const versionEl = $("#app-version");
+    if (versionEl) versionEl.textContent = `v${state.me.version || "?"}`;
     const u = state.me.user;
     $("#userbox").innerHTML = "";
     const line1 = document.createElement("div");
