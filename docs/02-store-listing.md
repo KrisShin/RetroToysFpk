@@ -68,7 +68,7 @@ PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型不在�
 > 以下是打进 `manifest` 的 `changelog` 字段内容（用 `<br/>` 换行、`•` 分点，商店渲染器不吃 Markdown 无序列表）。历史版本细节见 README。
 
 ```text
-完全开源免费（GPLv3），源码：https://github.com/KrisShin/RetroToysFpk<br/>• 应用名更新为「RetroToys - 复古游戏模拟器」<br/>• 核心包精简：仅保留 WebGL2 变体，安装包约 35MB（原约 140MB），功能与存档不受影响<br/>• 修复首次进游戏读档从头开始、全屏输入提示、下滑误退出全屏、布局拖拽不跟手<br/>• 存档改为原子写入，载入失败自动重试，手动读档前自动备份可撤销
+• 完全开源免费（GPLv3），源码：https://github.com/KrisShin/RetroToysFpk<br/>• 应用名更新为「RetroToys - 复古游戏模拟器」<br/>• 核心包精简：仅保留 WebGL2 变体，安装包约 35MB（原约 140MB），功能与存档不受影响<br/>• 修复首次进游戏读档从头开始、全屏输入提示、下滑误退出全屏、布局拖拽不跟手<br/>• 存档改为原子写入，载入失败自动重试，手动读档前自动备份可撤销
 ```
 
 ## 7. 审核说明（提交给审核员）

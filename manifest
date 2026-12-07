@@ -19,4 +19,4 @@ desktop_applaunchname = com.kris.retrotoys.Application
 
 disable_authorization_path = true
 
-changelog             = 完全开源免费（GPLv3），源码：https://github.com/KrisShin/RetroToysFpk<br/>• 应用名更新为「RetroToys - 复古游戏模拟器」<br/>• 核心包精简：仅保留 WebGL2 变体，安装包约 35MB（原约 140MB），功能与存档不受影响<br/>• 修复首次进游戏读档从头开始、全屏输入提示、下滑误退出全屏、布局拖拽不跟手<br/>• 存档改为原子写入，载入失败自动重试，手动读档前自动备份可撤销
+changelog             = • 完全开源免费（GPLv3），源码：https://github.com/KrisShin/RetroToysFpk<br/>• 应用名更新为「RetroToys - 复古游戏模拟器」<br/>• 核心包精简：仅保留 WebGL2 变体，安装包约 35MB（原约 140MB），功能与存档不受影响<br/>• 修复首次进游戏读档从头开始、全屏输入提示、下滑误退出全屏、布局拖拽不跟手<br/>• 存档改为原子写入，载入失败自动重试，手动读档前自动备份可撤销
