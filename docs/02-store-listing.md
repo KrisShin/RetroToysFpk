@@ -1,7 +1,7 @@
 # RetroToys · 商店上架材料
 
-> 用途：提交飞牛应用中心时直接取用。所有表述与 1.0.0 实际功能一致，不写未实现能力。
-> 更新：2026-12-04
+> 用途：提交飞牛应用中心时直接取用。所有表述与 1.1.3-1 实际功能一致，不写未实现能力。
+> 更新：2026-12-07
 
 ---
 
@@ -9,38 +9,37 @@
 
 | 字段 | 内容 |
 |---|---|
-| 应用名 | RetroToys |
+| 应用名 | RetroToys - 复古游戏模拟器 |
 | 包名（`appname`） | `com.kris.retrotoys`（公开网关路径 `/app/com-kris-retrotoys`） |
-| 版本 | 1.0.0 |
+| 版本 | 1.1.3-1 |
 | 分类 | 娱乐 / 游戏（以开发者中心可选分类为准） |
 | 支持平台 | 全部（`platform=all`） |
 | 依赖 | `nodejs_v24` |
 | 权限 | `run-as=package`（非 root） |
 | 网络 | 不需要外网；运行时零外部请求 |
-| 开源许可 | GPLv3（EmulatorJS 及其核心遵循各自许可） |
+| 开源许可 | **完全开源免费**，GPLv3（EmulatorJS 及其核心遵循各自许可） |
 | 仓库 | <https://github.com/KrisShin/RetroToysFpk> |
 
 ## 2. 一句话简介
 
-把复古游戏放进 NAS：ROM 放共享目录，浏览器或飞牛 App 打开即玩，存档按飞牛账号隔离保存。
+完全开源免费的飞牛复古游戏站：ROM 放 NAS 共享目录，浏览器打开即玩，存档按账号隔离。24 种轻量机型，完全离线无遥测。源码：https://github.com/KrisShin/RetroToysFpk
 
 ## 3. 商店描述（可直接粘贴）
 
-RetroToys 是一个运行在飞牛 NAS 上的复古游戏站。它把开源模拟器 EmulatorJS 完整内置到应用包中，所有模拟计算在浏览器端完成，NAS 只负责提供 ROM 文件与保存存档，因此不需要 Docker、不需要显卡直通，也不会持续占用 NAS 的 CPU。
+RetroToys 是完全开源免费的飞牛 NAS 复古游戏站（GPLv3，源码：https://github.com/KrisShin/RetroToysFpk）。模拟器内核采用 EmulatorJS 4.2.3，全部随包离线内置，不访问 CDN、不加载外链资源、无遥测；模拟计算在浏览器端完成，NAS 只负责提供 ROM 与保存存档。
 
 **主要功能**
 
 - 24 种轻量机型：FC/NES、SFC/SNES、GB/GBC/GBA、MD/32X/Master System/Game Gear/Mega CD、街机（CPS1/CPS2/FBNeo）、PC Engine、Neo Geo Pocket、WonderSwan、Atari 2600/5200/7800/Lynx、Virtual Boy、ColecoVision、Amiga、C64、CPC、ZX Spectrum。
-- ROM 直接放在共享目录 `com.kris.retrotoys/roms`，按机型分子目录即可；应用内一键扫描、搜索、排序、收藏。
-- 存档写入 `com.kris.retrotoys/saves/{用户ID}/`，不同飞牛账号互相隔离；支持 SRAM 自动存档与 5 个即时存档位。
-- 完全离线：模拟器、核心、中文语言包全部随包分发，不访问 CDN，不加载外链封面。
-- 支持桌面窗口、浏览器与飞牛手机 App；适配手柄与触摸虚拟按键。
+- ROM 放共享目录 `com.kris.retrotoys/roms`，按机型分子目录，应用内一键扫描、搜索、排序、收藏。
+- 存档按飞牛账号隔离，存在 `com.kris.retrotoys/saves/{用户ID}/`；SRAM 自动存档 + 5 个即时存档位，手动读档前自动备份，可撤销恢复。
+- 支持桌面窗口、浏览器与飞牛手机 App；适配手柄与触摸虚拟按键，布局可拖拽调整。
+- 完全离线：核心仅保留 WebGL2 变体，整包约 35 MB，不依赖外网。
 
 **使用前提**
 
 - 本应用不包含任何游戏 ROM 或 BIOS，需用户自行准备并确保拥有合法使用权。
-- 首次安装约占用 71 MB 空间（含 25 个模拟核心的 WebAssembly 运行时）。
-- Mega CD、街机、Lynx、ColecoVision、Amiga 机型需要 BIOS，由管理员在应用内上传；GBA 为可选项，核心内置开源替代实现，不装 BIOS 也能运行绝大多数游戏。
+- Mega CD、街机、Lynx、ColecoVision、Amiga 需要 BIOS，由管理员在应用内上传；GBA 内置开源替代实现，不装 BIOS 也能运行绝大多数游戏。
 
 **不支持**
 
@@ -48,10 +47,10 @@ PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型不在�
 
 ## 4. 亮点短句（用于商店卡片）
 
-- ROM 放 NAS，打开浏览器就能玩
+- 完全开源免费，GPLv3，源码公开可审计
+- ROM 放 NAS，浏览器打开即玩
 - 存档按飞牛账号隔离，换设备接着玩
-- 完全离线，不依赖公网 CDN
-- 24 种经典机型，支持手柄与手机
+- 完全离线，24 种机型，约 35 MB
 
 ## 5. 截图计划
 
@@ -66,13 +65,10 @@ PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型不在�
 
 ## 6. 更新说明（changelog）
 
+> 以下是打进 `manifest` 的 `changelog` 字段内容（用 `<br/>` 换行、`•` 分点，商店渲染器不吃 Markdown 无序列表）。历史版本细节见 README。
+
 ```text
-1.0.0
-- 首个版本：支持 24 种轻量机型、25 个模拟核心
-- 自动扫描 ROM 共享目录，支持搜索、排序、收藏
-- 存档按飞牛账号隔离，SRAM 自动保存 + 5 个即时存档位
-- 管理员可在应用内上传 BIOS
-- 完全离线运行，无遥测、无外部请求
+完全开源免费（GPLv3），源码：https://github.com/KrisShin/RetroToysFpk<br/>• 应用名更新为「RetroToys - 复古游戏模拟器」<br/>• 核心包精简：仅保留 WebGL2 变体，安装包约 35MB（原约 140MB），功能与存档不受影响<br/>• 修复首次进游戏读档从头开始、全屏输入提示、下滑误退出全屏、布局拖拽不跟手<br/>• 存档改为原子写入，载入失败自动重试，手动读档前自动备份可撤销
 ```
 
 ## 7. 审核说明（提交给审核员）
