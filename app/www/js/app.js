@@ -428,6 +428,13 @@ function bindPrefetch() {
   toggle.addEventListener("change", () => {
     try { localStorage.setItem("retrotoys.romPrefetch", toggle.checked ? "on" : "off"); } catch {}
     wifi.disabled = !toggle.checked;
+    if (!toggle.checked) {
+      // 关闭后立即中断在途预取，避免首页继续占用带宽。
+      if (window.RT_ROM_CACHE) RT_ROM_CACHE.stopPrefetch();
+    } else if (window.RT_ROM_CACHE) {
+      // stopPrefetch 已复位启动标记，重新勾选后按正常延迟再次预取。
+      RT_ROM_CACHE.startPrefetch({ reason: "home", apiBase: API });
+    }
     toast(toggle.checked ? "已开启后台预取" : "已关闭后台预取");
   });
   wifi.addEventListener("change", () => {

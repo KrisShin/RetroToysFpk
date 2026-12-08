@@ -109,6 +109,37 @@
     });
   }
 
+  /** 异步读取配额估算；失败/超时返回空对象，绝不阻塞缓存主流程。 */
+  function storageEstimate() {
+    return new Promise(function (resolve) {
+      var nav = typeof navigator !== "undefined" ? navigator : null;
+      if (!nav || !nav.storage || typeof nav.storage.estimate !== "function") {
+        resolve({});
+        return;
+      }
+      withTimeout(
+        Promise.resolve().then(function () { return nav.storage.estimate(); }),
+        1500,
+        "storage.estimate"
+      ).then(
+        function (est) {
+          var info = {};
+          if (est && Number.isFinite(est.usage)) info.usage = est.usage;
+          if (est && Number.isFinite(est.quota)) info.quota = est.quota;
+          resolve(info);
+        },
+        function () { resolve({}); }
+      );
+    });
+  }
+
+  /** 写入失败的诊断异步补上 usage/quota；调用方不等待。 */
+  function logWriteError(data) {
+    storageEstimate().then(function (info) {
+      diag("write_error", Object.assign({}, data, info));
+    });
+  }
+
   function idbOpen() {
     return new Promise(function (resolve, reject) {
       if (!window.indexedDB) {
@@ -182,7 +213,7 @@
         await idbTxDone(wtx);
         touched = true;
       } catch (err) {
-        diag("write_error", { expectedKey: cacheKey, error: String((err && err.message) || err), source: "touch" });
+        logWriteError({ expectedKey: cacheKey, error: String((err && err.message) || err), source: "touch" });
       }
     }
     diag("cache_read", {
@@ -331,6 +362,8 @@
    */
   async function fetchBlob(url, opts) {
     opts = opts || {};
+    // 预取传 32MB，真实游玩走默认 64MB；header 与流式检查必须同一上限。
+    var maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : MAX_FILE;
     var res = await fetch(url, {
       credentials: "same-origin",
       cache: "no-store",
@@ -340,11 +373,11 @@
     var wireLength = Number(res.headers.get("content-length")) || 0;
     var decodedLength = Number(res.headers.get("x-retro-rom-size")) || 0;
     var limitLength = decodedLength || wireLength;
-    if (limitLength > MAX_FILE) return { oversize: true, size: limitLength };
+    if (limitLength > maxBytes) return { oversize: true, size: limitLength };
 
     if (!res.body || typeof res.body.getReader !== "function") {
       var whole = await res.blob();
-      if (whole.size > MAX_FILE) return { oversize: true, size: whole.size };
+      if (whole.size > maxBytes) return { oversize: true, size: whole.size };
       if (!whole.size) throw new Error("ROM 为空");
       return { blob: whole, size: whole.size };
     }
@@ -360,7 +393,7 @@
         chunks.push(step.value);
         loaded += step.value.length;
       }
-      if (loaded > MAX_FILE) {
+      if (loaded > maxBytes) {
         try { await reader.cancel(); } catch (e) {}
         return { oversize: true, size: loaded };
       }
@@ -413,7 +446,7 @@
           written = true;
           diag("cache_write", { expectedKey: cacheKey, size: got.blob.size, hit: false });
         } catch (err) {
-          diag("write_error", {
+          logWriteError({
             expectedKey: cacheKey,
             size: got.blob.size,
             error: String((err && err.message) || err),
@@ -780,7 +813,7 @@
         var romUrl = apiBase + "/api/games/" + encodeURIComponent(pick.id) +
           "/rom?v=" + encodeURIComponent(pick.id + "-" + item.romVersion);
         try {
-          var got = await fetchBlob(romUrl, { signal: signal });
+          var got = await fetchBlob(romUrl, { signal: signal, maxBytes: PREFETCH_MAX_FILE });
           if (signal && signal.aborted) break;
           if (got.oversize) {
             stats0.skipped++;
@@ -882,6 +915,8 @@
       prefetchController = null;
     }
     prefetchRunning = false;
+    // 允许用户关闭后重新开启时在本页再次启动预取；pagehide 时复位也无副作用。
+    prefetchStarted = false;
   }
 
   // 页面隐藏/关闭立即中断；不报错、不 toast。

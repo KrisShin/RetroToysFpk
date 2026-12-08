@@ -201,3 +201,52 @@
 三个阶段全部落地，验证与回滚开关齐备；除报告第 6 节列出的实机确认项外，完成条件均已满足。
 
 STATUS: COMPLETE
+
+## 9. 审查修复
+
+本节记录独立审查发现的四项修复。改动只涉及前端预取/诊断行为与窄屏样式，不动服务端、版本号与打包产物。
+
+### 9.1 关闭预取开关时立即中止在途下载
+
+- `app/www/js/app.js`：预取开关关闭时立即调用 `RT_ROM_CACHE.stopPrefetch()`；重新开启时调用 `RT_ROM_CACHE.startPrefetch({ reason: "home", apiBase: API })`，让本页可以再次启动预取。
+- `app/www/js/rom-cache.js`：`stopPrefetch()` 在清除定时器、abort 当前请求后复位 `prefetchStarted = false`。`pagehide` / `beforeunload` 仍调用同一个函数，原有中断行为不变。
+
+验证：
+
+- 从 `app.js` 提取 `bindPrefetch()` 做定向 VM 测试：模拟关闭开关，`stopPrefetch` 调用 1 次、`startPrefetch` 0 次，localStorage 写入 `off`；再模拟开启，`startPrefetch` 调用 1 次且参数为 `{ reason: "home", apiBase: API }`，localStorage 写入 `on`。
+- `rom-cache.js` VM 测试：开始预取后 `stopPrefetch()` 会 abort 当前请求，`prefetchStarted` 复位为 false；随后再次 `startPrefetch()` 能实际发起新一轮请求。
+
+### 9.2 预取 32MB 上限下沉到下载阶段
+
+- `app/www/js/rom-cache.js`：`fetchBlob(url, opts)` 新增 `opts.maxBytes`，header 的 `X-Retro-Rom-Size`/`Content-Length` 判断、无流式 body 的整体 Blob 判断、流式累计字节判断统一使用 `opts.maxBytes || MAX_FILE`。
+- 预取调用改为 `fetchBlob(romUrl, { signal, maxBytes: PREFETCH_MAX_FILE })`；真实游玩仍不传 `maxBytes`，保持默认 64MB。
+- 流式读取一旦超过上限立即 `reader.cancel()` 并返回 `oversize`，不再先下载到 64MB 才丢弃。
+
+验证：`fetchBlob` VM 测试覆盖三种情况——header 报 5 字节、`maxBytes: 4` 直接判超限；流式分块 3+3 字节、`maxBytes: 4` 在累计 6 字节时判超限并调用 `cancel()`；不传 `maxBytes` 时 5 字节正常通过，确认真实游玩默认 64MB 未受影响。
+
+### 9.3 移动端可操作诊断/预取开关
+
+- `app/www/css/style.css`：窄屏 `@media (max-width: 860px)` 中把 `.sidebar-foot` 从 `display: none` 改为 `display: flex`，并单独隐藏 `.userbox`。`#prefetch-box`、`#diag-box` 仍在原位置，由 `bindPrefetch()` / `bindDiagnostics()` 取消 `hidden` 后即可显示。
+- 桌面布局不变：`.sidebar-foot` 的桌面规则与 `.userbox` 均未修改，只在窄屏媒体查询内覆盖。
+
+验证：
+
+- 390×844 Chromium headless 截图确认：「后台预取最近 ROM」「仅 Wi-Fi 时预取」「本地诊断」及「导出」「清空」按钮完整可见。
+- 1280×900 截图确认桌面侧栏仍显示用户信息，预取/诊断控件位置不变。
+
+### 9.4 诊断 `write_error` 附带 usage/quota
+
+- `app/www/js/rom-cache.js`：新增 `storageEstimate()`，通过 `navigator.storage.estimate()` 异步读取 `usage`/`quota`，1.5 秒超时；失败或浏览器不支持时返回空对象。
+- 新增 `logWriteError(data)`，异步调用 `diag("write_error", Object.assign({}, data, info))`，调用方不等待，不阻塞缓存/游戏流程。
+- LRU touch 写失败与真实游玩缓存写失败两处 `write_error` 都已改用该函数。`diag.js` 的字段白名单原本已包含 `usage`/`quota`，无需修改；全程不新增网络请求。
+
+验证：VM 模拟 `navigator.storage.estimate()` 返回 `{ usage: 123, quota: 456 }`，`write_error` 事件携带这两个字段；模拟 estimate 抛错时仍会记录 `write_error`，只是不带 usage/quota。
+
+### 9.5 验证与边界
+
+- `node --check app/server/server.js` 与 `node --check app/www/js/*.js` 全部通过。
+- 新增/修改仅限 `app/www/js/app.js`、`app/www/js/rom-cache.js`、`app/www/css/style.css`，以及本报告。
+- `manifest` 与 `app/ui/config` 未改；未打包、未打 tag、未 push。
+- `.claude-fix-prompt.md`、`.claude-implement-prompt.md` 为任务输入，未提交。
+
+STATUS: FIX_COMPLETE

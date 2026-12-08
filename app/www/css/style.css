@@ -395,7 +395,9 @@ select {
   .sidebar { position: static; max-height: none; }
   .systems { flex-direction: row; flex-wrap: wrap; }
   .sys-item { width: auto; }
-  .sidebar-foot { display: none; }
+  /* 手机端保留预取/诊断控件；用户信息不是主操作，窄屏隐藏。 */
+  .sidebar-foot { display: flex; }
+  .userbox { display: none; }
   .search input { width: 120px; }
   .topbar { flex-wrap: wrap; }
 }
