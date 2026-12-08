@@ -26,6 +26,8 @@
     "plays", "score", "favorite",
     // ROM 缓存命中校验（只记首尾 32 字节指纹，不含 URL/路径）
     "expectedSize", "expectedHead", "head", "expectedTail", "tail",
+    // 缓存记录格式（data/blob 迁移诊断）；migrated 表示本次是否完成 Blob→ArrayBuffer 迁移
+    "format", "migrated",
     // EJS/运行时阶段调试（只记阶段名、短消息、字节数，不含 URL/路径）
     "stage", "result", "status", "phase", "detail", "len", "byteLength",
     "method", "wireBytes", "decodedBytes",

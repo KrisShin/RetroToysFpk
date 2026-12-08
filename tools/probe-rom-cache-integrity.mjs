@@ -1,14 +1,19 @@
 #!/usr/bin/env node
 /**
- * ROM 缓存命中校验 / 自愈测试（零依赖 VM harness）。
+ * ROM 缓存 ArrayBuffer 化 / 元数据 / 迁移探针（零依赖 VM harness）。
  *
- * 覆盖：
- *  - 正常记录命中：不发网络请求，at 被刷新；
- *  - 旧记录（无 head/tail）仍可命中，并顺手补指纹；
- *  - 记录「size > 0 但 Blob 读不出来」→ 删除 + 重新下载 + 重写；
- *  - 元数据 size 不符 / 首字节不符 / 尾字节不符 → 均视为坏记录；
- *  - fetch 解压后字节与 X-Retro-Rom-Size 不符时：本次可玩，但不写缓存；
- *  - 修复后的记录下一次命中不再下载（自愈闭环）。
+ * 覆盖（对应方案 5.5）：
+ *  1. 新格式 data 命中：无网络、不 put ROM key，只刷新小元数据；
+ *  2. 旧 Blob 可全量读：原地迁移为 data，无网络；
+ *  3. 旧 Blob 小切片可读但全量读失败：cache_bad + 删除 + 重下一次，
+ *     修好后第二次进入不再下载；
+ *  4. 新格式 size/head/tail 不符：cache_bad + 重下；
+ *  5. decodedMismatch：本次可玩，但不写缓存；
+ *  6. stats() 对 3 条新格式记录不 get 数据 key（只 get 元数据），无读放大；
+ *  7. 命中 touch 不 put ROM key，只 put 小元数据；
+ *  8. 旧格式 touch=false：返回 format=blob/data:null，不迁移、不删除；
+ *  9. skipRead：直接下载，不读缓存；
+ * 10. 元数据缺失时 statsInternal 回填；孤儿元数据被清理。
  *
  * 用法：node tools/probe-rom-cache-integrity.mjs
  */
@@ -21,7 +26,9 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DB_NAME = "retrotoys-roms";
 const STORE = "roms";
+const META_KEY = "__retrotoys_rom_meta__";
 const SIG_BYTES = 32;
+const KEY = "game1@v1";
 
 function toHex(bytes) {
   let out = "";
@@ -32,17 +39,36 @@ function toHex(bytes) {
   return out;
 }
 
-async function sigOf(blob) {
-  const n = Math.min(SIG_BYTES, blob.size);
-  const head = toHex(new Uint8Array(await blob.slice(0, n).arrayBuffer()));
-  if (blob.size <= n) return { head, tail: head };
-  const tail = toHex(new Uint8Array(await blob.slice(blob.size - n, blob.size).arrayBuffer()));
-  return { head, tail };
+function sigOfBytes(bytes) {
+  const n = Math.min(SIG_BYTES, bytes.length);
+  const head = toHex(bytes.subarray(0, n));
+  if (bytes.length <= n) return { head, tail: head };
+  return { head, tail: toHex(bytes.subarray(bytes.length - n)) };
 }
 
-/** 只实现 rom-cache.js 用到的最小 IndexedDB 子集（异步、事务完成事件）。 */
+function makeBytes(seed, length) {
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < length; i++) bytes[i] = (seed + i) % 256;
+  return bytes;
+}
+
+function arrayBufferOf(bytes) {
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+function isAB(v) {
+  return Object.prototype.toString.call(v) === "[object ArrayBuffer]";
+}
+
+/**
+ * 最小 IndexedDB 子集 + put/get/delete/getAllKeys 调用计数。
+ * ops 里记录的是 key（getAllKeys 记 null），用于验证“没有 get 33MB 记录”。
+ */
 function createFakeIDB() {
   const dbs = new Map();
+  const ops = { get: [], put: [], delete: [], getAllKeys: [] };
 
   function storesOf(name) {
     if (!dbs.has(name)) dbs.set(name, new Map());
@@ -84,6 +110,7 @@ function createFakeIDB() {
         tx.objectStore = () => ({
           get(key) {
             const req = { result: undefined };
+            ops.get.push(key);
             enqueue(() => {
               req.result = map.get(key);
               if (typeof req.onsuccess === "function") req.onsuccess();
@@ -91,13 +118,16 @@ function createFakeIDB() {
             return req;
           },
           put(value, key) {
+            ops.put.push(key);
             enqueue(() => { map.set(key, value); });
           },
           delete(key) {
+            ops.delete.push(key);
             enqueue(() => { map.delete(key); });
           },
           getAllKeys() {
             const req = { result: undefined };
+            ops.getAllKeys.push(null);
             enqueue(() => {
               req.result = Array.from(map.keys());
               if (typeof req.onsuccess === "function") req.onsuccess();
@@ -117,7 +147,6 @@ function createFakeIDB() {
       const req = {};
       setTimeout(() => {
         const stores = storesOf(name);
-        // 真 IDB 在 onupgradeneeded 里就能拿到 req.result。
         req.result = makeDB(stores);
         if (!stores.has(STORE)) {
           if (typeof req.onupgradeneeded === "function") req.onupgradeneeded();
@@ -137,19 +166,30 @@ function createFakeIDB() {
       if (!stores.has(STORE)) return undefined;
       return stores.get(STORE).get(key);
     },
-    size() {
-      const stores = storesOf(DB_NAME);
-      return stores.has(STORE) ? stores.get(STORE).size : 0;
+    clearOps() {
+      ops.get.length = 0;
+      ops.put.length = 0;
+      ops.delete.length = 0;
+      ops.getAllKeys.length = 0;
     },
+    ops,
   };
 }
 
-function loadRomCache(fake) {
-  let src = fs.readFileSync(path.join(ROOT, "app/www/js/rom-cache.js"), "utf8");
-  const marker = "    _pickCandidates: pickCandidates,";
-  assert.ok(src.includes(marker), "rom-cache exports marker not found");
-  src = src.replace(marker, marker + "\n    _fetchBlob: fetchBlob,");
+function openDB(fake) {
+  return new Promise((resolve, reject) => {
+    const req = fake.open(DB_NAME);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(new Error("open failed"));
+  });
+}
 
+function seedMeta(fake, entries) {
+  fake.seed(META_KEY, { metaVersion: 1, entries: entries || {} });
+}
+
+function loadRomCache(fake) {
+  const src = fs.readFileSync(path.join(ROOT, "app/www/js/rom-cache.js"), "utf8");
   const events = [];
   const windowObj = {
     addEventListener() {},
@@ -160,6 +200,7 @@ function loadRomCache(fake) {
     window: windowObj,
     document: { visibilityState: "visible" },
     navigator: { connection: null, storage: { estimate: async () => ({}) } },
+    // 镜像不参与这些断言；getItem 返回 null 避免测试之间串数据。
     localStorage: { getItem() { return null; }, setItem() {} },
     fetch: async () => { throw new Error("fetch not configured"); },
     indexedDB: fake,
@@ -203,203 +244,281 @@ function makeResponse({ decoded = null, wire = null, chunks = null }) {
             },
           }
         : null,
-      blob: async () => new Blob(chunks || []),
+      // 非流式路径（fetchRomData 的 res.arrayBuffer()）
+      arrayBuffer: async () => {
+        const total = (chunks || []).reduce((n, c) => n + c.length, 0);
+        const out = new Uint8Array(total);
+        let off = 0;
+        for (const c of chunks || []) { out.set(c, off); off += c.length; }
+        return out.buffer;
+      },
     },
   };
 }
 
-function makeBytes(seed, length) {
-  const bytes = new Uint8Array(length);
-  for (let i = 0; i < length; i++) bytes[i] = (seed + i) % 256;
-  return bytes;
+function downloadResponse(bytes) {
+  return makeResponse({ decoded: bytes.length, wire: bytes.length, chunks: [bytes] }).response;
+}
+
+function hasEvent(events, type, predicate) {
+  return events.some((e) => e.type === type && (!predicate || predicate(e.data || {})));
+}
+
+/**
+ * 旧 Blob 替身：小切片始终可读；fullRead=true 时全量 arrayBuffer() 抛
+ * iOS 上常见的 "The object can not be found here."。
+ */
+function makeLegacyBlob(bytes, { fullReadFails }) {
+  return {
+    size: bytes.length,
+    slice(start, end) {
+      const part = bytes.subarray(start, end);
+      return {
+        arrayBuffer: async () => arrayBufferOf(part),
+      };
+    },
+    async arrayBuffer() {
+      if (fullReadFails) throw new Error("The object can not be found here.");
+      return arrayBufferOf(bytes);
+    },
+  };
 }
 
 async function main() {
   const bytes = makeBytes(7, 100);
-  const sig = await sigOf(new Blob([bytes]));
-  const key = "game1@v1";
+  const sig = sigOfBytes(bytes);
+  const data = arrayBufferOf(bytes);
 
-  // 1) 正常记录命中：不下载。
+  // 1) 新格式 data 命中：无网络，不 put ROM key，只刷新小元数据。
   {
     const fake = createFakeIDB();
     const { mod, context, events } = loadRomCache(fake);
-    fake.seed(key, { gameId: "game1", size: bytes.length, at: 1, source: "play", blob: new Blob([bytes]), ...sig });
+    fake.seed(KEY, { gameId: "game1", size: bytes.length, at: 1, source: "play", data, ...sig });
+    seedMeta(fake, { [KEY]: { size: bytes.length, at: 1, source: "play" } });
     let fetches = 0;
     context.fetch = async () => { fetches += 1; throw new Error("should not fetch"); };
+
     const got = await mod.prepare({ id: "game1" }, "v1", "/rom", {});
     assert.equal(got.hit, true);
-    assert.equal(got.blob.size, bytes.length);
+    assert.equal(got.size, bytes.length);
+    assert.ok(isAB(got.data), "prepare must return ArrayBuffer");
     assert.equal(fetches, 0, "valid cache must not hit the network");
-    assert.ok(fake.get(key).at > 1, "valid hit should refresh at");
-    assert.ok(events.some((e) => e.type === "cache_read" && e.data.hit === true && e.data.head === sig.head));
-    console.log("ok 1 - valid hit");
+    assert.ok(!fake.ops.put.includes(KEY), "hit must not re-put the ROM record");
+    assert.ok(fake.ops.put.includes(META_KEY), "hit should refresh small metadata");
+    assert.ok(fake.get(META_KEY).entries[KEY].at > 1, "metadata at should be refreshed");
+    assert.ok(hasEvent(events, "cache_read", (d) => d.hit === true && d.format === "data"));
+    console.log("ok 1 - new-format hit, metadata-only touch");
   }
 
-  // 2) 旧记录没有指纹：仍命中，并补写指纹。
-  {
-    const fake = createFakeIDB();
-    const { mod, context } = loadRomCache(fake);
-    fake.seed(key, { gameId: "game1", size: bytes.length, at: 1, source: "play", blob: new Blob([bytes]) });
-    let fetches = 0;
-    context.fetch = async () => { fetches += 1; throw new Error("should not fetch"); };
-    const got = await mod.prepare({ id: "game1" }, "v1", "/rom", {});
-    assert.equal(got.hit, true);
-    assert.equal(fetches, 0);
-    const rec = fake.get(key);
-    assert.equal(rec.head, sig.head, "legacy record should gain head signature");
-    assert.equal(rec.tail, sig.tail, "legacy record should gain tail signature");
-    console.log("ok 2 - legacy record upgraded");
-  }
-
-  // 3) Blob 读不出来：删除 + 下载 + 重写；下一次命中不再下载。
+  // 2) 旧 Blob 可全量读：原地迁移为 data，无网络。
   {
     const fake = createFakeIDB();
     const { mod, context, events } = loadRomCache(fake);
-    const badBlob = {
-      size: bytes.length,
-      slice() {
-        return { arrayBuffer: async () => { throw new Error("blob data missing"); } };
-      },
-    };
-    fake.seed(key, { gameId: "game1", size: bytes.length, at: 1, source: "play", blob: badBlob, ...sig });
+    fake.seed(KEY, { gameId: "game1", size: bytes.length, at: 1, source: "play", blob: new Blob([bytes]) });
+    let fetches = 0;
+    context.fetch = async () => { fetches += 1; throw new Error("should not fetch"); };
+
+    const got = await mod.prepare({ id: "game1" }, "v1", "/rom", {});
+    assert.equal(got.hit, true);
+    assert.equal(got.migrated, true);
+    assert.equal(fetches, 0);
+    const rec = fake.get(KEY);
+    assert.ok(isAB(rec.data), "legacy record should be rewritten as ArrayBuffer");
+    assert.equal(rec.blob, undefined, "legacy blob field should be gone");
+    assert.deepEqual(new Uint8Array(rec.data), bytes);
+    assert.ok(hasEvent(events, "cache_migrate", (d) => d.result === "ok"));
+    console.log("ok 2 - readable legacy blob migrates in place");
+  }
+
+  // 3) 旧 Blob 小切片可读、全量读失败：删除 + 重下一次；修好后不再下载。
+  {
+    const fake = createFakeIDB();
+    const { mod, context, events } = loadRomCache(fake);
+    fake.seed(KEY, {
+      gameId: "game1", size: bytes.length, at: 1, source: "play",
+      blob: makeLegacyBlob(bytes, { fullReadFails: true }), ...sig,
+    });
     let fetches = 0;
     context.fetch = async () => {
       fetches += 1;
-      return makeResponse({ decoded: bytes.length, wire: bytes.length, chunks: [bytes] }).response;
+      return downloadResponse(bytes);
     };
+
     const got = await mod.prepare({ id: "game1" }, "v1", "/rom", {});
-    assert.equal(fetches, 1, "bad cache must fall back to network");
+    assert.equal(fetches, 1, "unreadable legacy blob must fall back to network");
     assert.equal(got.hit, undefined);
-    assert.equal(got.blob.size, bytes.length);
-    assert.ok(
-      events.some((e) => e.type === "cache_bad" && e.data.reason === "unreadable"),
-      "unreadable blob should be reported as cache_bad"
-    );
-    const repaired = fake.get(key);
-    assert.equal(repaired.blob.size, bytes.length, "bad record should be replaced by fresh download");
-    assert.equal(repaired.head, sig.head);
+    assert.equal(got.size, bytes.length);
+    assert.ok(hasEvent(events, "cache_migrate", (d) => d.result === "failed" && d.reason === "unreadable"));
+    assert.ok(hasEvent(events, "cache_bad", (d) => d.reason === "legacy_unreadable"));
+    const repaired = fake.get(KEY);
+    assert.ok(isAB(repaired.data), "bad record should be replaced by a data record");
+    assert.equal(repaired.blob, undefined);
+    assert.deepEqual(new Uint8Array(repaired.data), bytes);
+
     const again = await mod.prepare({ id: "game1" }, "v1", "/rom", {});
     assert.equal(again.hit, true);
     assert.equal(fetches, 1, "repaired record should hit without another download");
-    console.log("ok 3 - unreadable blob self-heals");
+    console.log("ok 3 - unreadable legacy blob self-heals");
   }
 
-  // 4) 元数据 size 不符。
+  // 4) 新格式 size/head/tail 不符：cache_bad + 重下。
   {
-    const fake = createFakeIDB();
-    const { mod, context, events } = loadRomCache(fake);
-    fake.seed(key, { gameId: "game1", size: bytes.length + 1, at: 1, source: "play", blob: new Blob([bytes]), ...sig });
-    let fetches = 0;
-    context.fetch = async () => {
-      fetches += 1;
-      return makeResponse({ decoded: bytes.length, wire: bytes.length, chunks: [bytes] }).response;
-    };
-    await mod.prepare({ id: "game1" }, "v1", "/rom", {});
-    assert.equal(fetches, 1);
-    assert.ok(events.some((e) => e.type === "cache_bad" && e.data.reason === "size_mismatch"));
-    console.log("ok 4 - size mismatch rejected");
+    const cases = [
+      { name: "size_mismatch", patch: { size: bytes.length + 1 } },
+      { name: "head_mismatch", patch: { head: "00".repeat(SIG_BYTES) } },
+      { name: "tail_mismatch", patch: { tail: "ff".repeat(SIG_BYTES) } },
+    ];
+    for (const c of cases) {
+      const fake = createFakeIDB();
+      const { mod, context, events } = loadRomCache(fake);
+      fake.seed(KEY, {
+        gameId: "game1", size: bytes.length, at: 1, source: "play", data, ...sig, ...c.patch,
+      });
+      let fetches = 0;
+      context.fetch = async () => {
+        fetches += 1;
+        return downloadResponse(bytes);
+      };
+      await mod.prepare({ id: "game1" }, "v1", "/rom", {});
+      assert.equal(fetches, 1, c.name + " should redownload");
+      assert.ok(
+        hasEvent(events, "cache_bad", (d) => d.reason === c.name),
+        c.name + " should be reported as cache_bad"
+      );
+      console.log("ok 4 - " + c.name + " rejected");
+    }
   }
 
-  // 5) 首字节不符。
-  {
-    const fake = createFakeIDB();
-    const { mod, context, events } = loadRomCache(fake);
-    fake.seed(key, {
-      gameId: "game1", size: bytes.length, at: 1, source: "play", blob: new Blob([bytes]),
-      head: "00".repeat(SIG_BYTES), tail: sig.tail,
-    });
-    context.fetch = async () => makeResponse({ decoded: bytes.length, wire: bytes.length, chunks: [bytes] }).response;
-    await mod.prepare({ id: "game1" }, "v1", "/rom", {});
-    assert.ok(events.some((e) => e.type === "cache_bad" && e.data.reason === "head_mismatch"));
-    console.log("ok 5 - head mismatch rejected");
-  }
-
-  // 6) 尾字节不符。
-  {
-    const fake = createFakeIDB();
-    const { mod, context, events } = loadRomCache(fake);
-    fake.seed(key, {
-      gameId: "game1", size: bytes.length, at: 1, source: "play", blob: new Blob([bytes]),
-      head: sig.head, tail: "ff".repeat(SIG_BYTES),
-    });
-    context.fetch = async () => makeResponse({ decoded: bytes.length, wire: bytes.length, chunks: [bytes] }).response;
-    await mod.prepare({ id: "game1" }, "v1", "/rom", {});
-    assert.ok(events.some((e) => e.type === "cache_bad" && e.data.reason === "tail_mismatch"));
-    console.log("ok 6 - tail mismatch rejected");
-  }
-
-  // 7) 解压后大小与 X-Retro-Rom-Size 不符：可玩但不写缓存。
+  // 5) decodedMismatch：本次可玩，但不写缓存。
   {
     const fake = createFakeIDB();
     const { mod, context, events } = loadRomCache(fake);
     let fetches = 0;
     context.fetch = async () => {
       fetches += 1;
-      return makeResponse({ decoded: bytes.length, wire: 40, chunks: [bytes.slice(0, 40)] }).response;
+      return makeResponse({ decoded: bytes.length, wire: 42, chunks: [bytes.subarray(0, 42)] }).response;
     };
     const got = await mod.prepare({ id: "game1" }, "v1", "/rom", {});
     assert.equal(fetches, 1);
-    assert.equal(got.blob.size, 40, "current session still gets the downloaded bytes");
-    assert.equal(fake.size(), 0, "mismatched bytes must not be cached");
-    assert.ok(events.some((e) => e.type === "cache_skip" && e.data.reason === "size_mismatch"));
-    console.log("ok 7 - decoded size mismatch not cached");
+    assert.equal(got.size, 42, "current session still gets the downloaded bytes");
+    assert.ok(isAB(got.data));
+    assert.equal(fake.get(KEY), undefined, "mismatched bytes must not be cached");
+    assert.ok(hasEvent(events, "cache_skip", (d) => d.reason === "size_mismatch"));
+    console.log("ok 5 - decoded size mismatch not cached");
   }
 
-  // 8) fetchBlob 直接返回 decodedMismatch 标记。
+  // 6) stats() 对 3 条新格式记录不 get 数据 key（只 get 元数据）。
+  {
+    const fake = createFakeIDB();
+    const { mod } = loadRomCache(fake);
+    const entries = {};
+    for (let i = 0; i < 3; i++) {
+      const k = "game" + i + "@v1";
+      const b = makeBytes(i + 1, 50 + i);
+      fake.seed(k, { gameId: "game" + i, size: b.length, at: i + 1, source: "play", data: arrayBufferOf(b), ...sigOfBytes(b) });
+      entries[k] = { size: b.length, at: i + 1, source: "play" };
+    }
+    seedMeta(fake, entries);
+    fake.clearOps();
+
+    const st = await mod.stats();
+    assert.equal(st.entries, 3);
+    assert.equal(st.bytes, 50 + 51 + 52);
+    const dataGets = fake.ops.get.filter((k) => k !== META_KEY);
+    assert.deepEqual(dataGets, [], "stats must not get data records: " + dataGets.join(","));
+    assert.ok(fake.ops.get.includes(META_KEY), "stats should read metadata");
+    console.log("ok 6 - stats reads metadata only");
+  }
+
+  // 7) 命中 touch 不 put ROM key，只 put 元数据。
+  {
+    const fake = createFakeIDB();
+    const { mod } = loadRomCache(fake);
+    fake.seed(KEY, { gameId: "game1", size: bytes.length, at: 1, source: "play", data, ...sig });
+    fake.clearOps();
+
+    const hit = await mod.read(KEY, { touch: true });
+    assert.equal(hit.format, "data");
+    assert.deepEqual(new Uint8Array(hit.data), bytes);
+    assert.ok(!fake.ops.put.includes(KEY), "touch must not re-put the ROM record");
+    assert.deepEqual(fake.ops.put.filter((k) => k !== META_KEY), [], "touch should only put metadata");
+    assert.ok(fake.ops.put.includes(META_KEY));
+    console.log("ok 7 - touch writes metadata only");
+  }
+
+  // 8) 旧格式 touch=false：返回 format=blob/data:null，不迁移、不删除。
+  {
+    const fake = createFakeIDB();
+    const { mod } = loadRomCache(fake);
+    const legacyBlob = makeLegacyBlob(bytes, { fullReadFails: false });
+    fake.seed(KEY, { gameId: "game1", size: bytes.length, at: 1, source: "play", blob: legacyBlob, ...sig });
+    fake.clearOps();
+
+    const hit = await mod.peek(KEY);
+    assert.equal(hit.format, "blob");
+    assert.equal(hit.data, null);
+    assert.equal(hit.legacy, true);
+    const rec = fake.get(KEY);
+    assert.equal(rec.data, undefined, "peek must not migrate");
+    assert.equal(rec.blob, legacyBlob, "peek must not delete/rewrite the legacy record");
+    assert.ok(!fake.ops.delete.includes(KEY), "peek must not delete");
+    assert.deepEqual(fake.ops.put, [], "peek must not write anything");
+    console.log("ok 8 - peek returns blob without migrating");
+  }
+
+  // 9) skipRead：直接下载，不读缓存。
   {
     const fake = createFakeIDB();
     const { mod, context } = loadRomCache(fake);
-    context.fetch = async () => makeResponse({ decoded: 100, wire: 42, chunks: [bytes.slice(0, 42)] }).response;
-    const got = await mod._fetchBlob("/rom", {});
-    assert.equal(got.size, 42);
-    assert.equal(got.expectedSize, 100);
-    assert.equal(got.decodedMismatch, true);
-    console.log("ok 8 - fetchBlob flags decoded mismatch");
-  }
-
-  // 9) 坏记录：提示文案要说明「缓存已失效」，不能假装命中。
-  {
-    const fake = createFakeIDB();
-    const { mod, context } = loadRomCache(fake);
-    fake.seed(key, { gameId: "game1", size: bytes.length + 1, at: 1, source: "play", blob: new Blob([bytes]), ...sig });
-    context.fetch = async () => makeResponse({ decoded: bytes.length, wire: bytes.length, chunks: [bytes] }).response;
-    const statuses = [];
-    await mod.prepare({ id: "game1" }, "v1", "/rom", { onStatus: (t) => statuses.push(t) });
-    assert.ok(
-      statuses.includes("本地缓存已失效，正在重新下载 ROM…"),
-      "bad record should be reported as invalidated, got: " + statuses.join(" | ")
-    );
-    console.log("ok 9 - bad record status message");
-  }
-
-  // 10) skipRead：跳过已知读不出的记录，直接重下，不重复报「缓存失效」。
-  {
-    const fake = createFakeIDB();
-    const { mod, context } = loadRomCache(fake);
-    const badBlob = {
-      size: bytes.length,
-      slice() {
-        return { arrayBuffer: async () => { throw new Error("blob data missing"); } };
-      },
-    };
-    fake.seed(key, { gameId: "game1", size: bytes.length, at: 1, source: "play", blob: badBlob, ...sig });
+    fake.seed(KEY, { gameId: "game1", size: bytes.length, at: 1, source: "play", data, ...sig });
+    seedMeta(fake, { [KEY]: { size: bytes.length, at: 1, source: "play" } });
     let fetches = 0;
     context.fetch = async () => {
       fetches += 1;
-      return makeResponse({ decoded: bytes.length, wire: bytes.length, chunks: [bytes] }).response;
+      return downloadResponse(bytes);
     };
-    const statuses = [];
-    const got = await mod.prepare({ id: "game1" }, "v1", "/rom", {
-      skipRead: true,
-      onStatus: (t) => statuses.push(t),
-    });
+    fake.clearOps();
+
+    const got = await mod.prepare({ id: "game1" }, "v1", "/rom", { skipRead: true });
     assert.equal(fetches, 1);
-    assert.equal(got.blob.size, bytes.length);
-    assert.ok(
-      !statuses.some((t) => t.indexOf("缓存已失效") >= 0),
-      "skipRead retry should not repeat the invalidated hint"
+    assert.equal(got.hit, undefined);
+    assert.ok(!fake.ops.get.includes(KEY), "skipRead must not read the cached ROM");
+    console.log("ok 9 - skipRead bypasses cache read");
+  }
+
+  // 10) 元数据缺失时 statsInternal 回填；孤儿元数据被清理。
+  {
+    const fake = createFakeIDB();
+    const { mod } = loadRomCache(fake);
+    const k1 = "game1@v1";
+    const k2 = "game2@v1";
+    const b1 = makeBytes(1, 60);
+    const b2 = makeBytes(2, 70);
+    fake.seed(k1, { gameId: "game1", size: b1.length, at: 3, source: "play", data: arrayBufferOf(b1), ...sigOfBytes(b1) });
+    fake.seed(k2, { gameId: "game2", size: b2.length, at: 4, source: "prefetch", data: arrayBufferOf(b2), ...sigOfBytes(b2) });
+    seedMeta(fake, { "orphan@v1": { size: 5, at: 1, source: "play" } });
+
+    const db = await openDB(fake);
+    fake.clearOps();
+    const first = await mod._statsInternal(db);
+    assert.equal(first.rows.length, 2);
+    assert.equal(first.total, b1.length + b2.length);
+    const keyGets = fake.ops.get.filter((k) => k !== META_KEY);
+    assert.deepEqual(keyGets.sort(), [k1, k2].sort(), "missing metadata should be backfilled with one get each");
+    const meta = fake.get(META_KEY);
+    assert.ok(meta.entries[k1] && meta.entries[k2], "metadata should be backfilled");
+    assert.equal(meta.entries["orphan@v1"], undefined, "orphan metadata should be removed");
+
+    fake.clearOps();
+    const second = await mod._statsInternal(db);
+    assert.equal(second.rows.length, 2);
+    assert.deepEqual(
+      fake.ops.get.filter((k) => k !== META_KEY),
+      [],
+      "second stats must not get data records"
     );
-    console.log("ok 10 - skipRead retries download without re-reading blob");
+    db.close();
+    console.log("ok 10 - metadata backfill and orphan cleanup");
   }
 
   console.log("\nall rom-cache integrity probes passed");

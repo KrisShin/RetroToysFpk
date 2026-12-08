@@ -22,10 +22,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MB = 1024 * 1024;
 
 function loadRomCache() {
-  let src = fs.readFileSync(path.join(ROOT, "app/www/js/rom-cache.js"), "utf8");
-  const marker = "    _pickCandidates: pickCandidates,";
-  assert.ok(src.includes(marker), "rom-cache exports marker not found");
-  src = src.replace(marker, marker + "\n    _fetchBlob: fetchBlob,");
+  const src = fs.readFileSync(path.join(ROOT, "app/www/js/rom-cache.js"), "utf8");
+  // ArrayBuffer 化后源码已直接导出 _fetchBlob（兼容名）/ _fetchRomData，
+  // 不再需要向源码文本注入测试钩子。
+  assert.ok(src.includes("_fetchRomData: fetchRomData"), "rom-cache test hooks not found");
 
   const windowObj = { addEventListener() {}, RT_DIAG: { log() {} } };
   const context = vm.createContext({
@@ -90,6 +90,13 @@ function makeResponse({ decoded = null, wire = null, chunks = null }) {
           }
         : null,
       blob: async () => new Blob(chunks || []),
+      arrayBuffer: async () => {
+        const total = (chunks || []).reduce((n, c) => n + c.length, 0);
+        const out = new Uint8Array(total);
+        let off = 0;
+        for (const c of chunks || []) { out.set(c, off); off += c.length; }
+        return out.buffer;
+      },
     },
     cancelFlag,
   };

@@ -2749,14 +2749,15 @@ async function boot() {
     api(`/api/games/${gameId}/rom`) +
     (romVersion ? `?v=${encodeURIComponent(gameId)}-${romVersion}` : "");
 
-  // 缓存优先：命中后把 ROM 字节直接交给 EJS，不走 blob: URL。
+  // 缓存优先：缓存层直接返回 ArrayBuffer，同步交给 EJS，全程不经过 Blob。
   // EmulatorJS 的 downloadRom() 对非 http(s) URL 会先 HEAD（空 headers）
   // 再 fetch(blob:) 并 revokeObjectURL，然后拿 blob: 的随机 UUID 当键去查
   // IndexedDB 缓存；最坏情况下（对象 URL 早被回收 / 缓存行复用）fetch 返回
   // -1，直接显示「网络错误」——这正是第二次进才挂、且日志停在 cache_read
   // 之后的形态。传 ArrayBuffer 时 EJS 的 toData() 会短路 HEAD/GET，彻底
   // 避开对象 URL 与它自己的 ROM 缓存。
-  // 未命中的首次下载在这里完成并写入 IndexedDB（进度显示在开始提示里）。
+  // 未命中的首次下载在这里完成并写入 IndexedDB（进度显示在开始提示里）；
+  // 旧版 Blob 记录由 prepare() 内部完成全量校验与迁移，失败则删除重下。
   let emuGameUrl = romApiUrl;
   let emuGameName = state.game.name;
   let emuGameData = null;
@@ -2771,12 +2772,6 @@ async function boot() {
       const m = /(\d+)%$/.exec(text);
       setStartHint(text, m ? Number(m[1]) : null);
     },
-  };
-  const toArrayBuffer = async (blob) => {
-    setStartHint("正在把 ROM 交给模拟器…");
-    const buf = await blob.arrayBuffer();
-    setStartHint("正在启动模拟器…");
-    return buf;
   };
   if (wantRomCache) {
     let cached = null;
@@ -2794,67 +2789,20 @@ async function boot() {
         gameId,
       });
     }
-    if (cached && cached.blob) {
+
+    if (cached && cached.data && cached.data.byteLength > 0) {
       // 不再补「100%」帧：下载块到达不均匀时最后一帧可能只到 52%，
       // 强行补 100% 正是老大看到的跳变；prepare 结束直接切阶段文字。
-      try {
-        emuGameData = await toArrayBuffer(cached.blob);
-        diagLog("rom_handoff", {
-          phase: "arraybuffer",
-          result: "ok",
-          size: emuGameData.byteLength,
-          gameId,
-        });
-      } catch (err) {
-        // 典型：iOS 冷启动后 IDB 里的 Blob 变 detached，指纹还在但读不出。
-        // 先绕过缓存重新下载（返回内存 Blob，不依赖 IDB），仍失败才回退 URL。
-        diagLog("rom_handoff", {
-          phase: "arraybuffer",
-          result: "failed",
-          reason: "blob_unreadable",
-          detail: String((err && err.message) || err).slice(0, 120),
-          gameId,
-        });
-        console.warn("[rom-cache] Blob 读取失败，跳过缓存重下", err);
-        setStartHint("本地缓存读取失败，正在重新下载 ROM…");
-        try {
-          const retry = await RT_ROM_CACHE.prepare(
-            state.game, romVersion, romApiUrl,
-            Object.assign({ skipRead: true }, romCacheOpts)
-          );
-          if (retry && retry.blob) {
-            emuGameData = await toArrayBuffer(retry.blob);
-            diagLog("rom_handoff", {
-              phase: "retry",
-              result: "ok",
-              size: emuGameData.byteLength,
-              gameId,
-            });
-          } else {
-            diagLog("rom_handoff", { phase: "retry", result: "failed", reason: "no_blob", gameId });
-          }
-        } catch (err2) {
-          diagLog("rom_handoff", {
-            phase: "retry",
-            result: "failed",
-            reason: "download_failed",
-            detail: String((err2 && err2.message) || err2).slice(0, 120),
-            gameId,
-          });
-        }
-      }
-      if (emuGameData) {
-        // 名字补扩展名：EJS 用 EJS_gameName 当 ROM 文件名做核心/压缩检测。
-        if (state.game.ext) emuGameName = `${state.game.name}.${state.game.ext}`;
-      } else {
-        diagLog("rom_handoff", {
-          phase: "fallback_url",
-          result: "fallback_url",
-          reason: "arraybuffer_failed",
-          gameId,
-        });
-        setStartHint("本地缓存不可用，交给模拟器直接读取 ROM…");
-      }
+      emuGameData = cached.data;
+      diagLog("rom_handoff", {
+        phase: "arraybuffer",
+        result: "ok",
+        size: emuGameData.byteLength,
+        migrated: !!cached.migrated,
+        gameId,
+      });
+      // 名字补扩展名：EJS 用 EJS_gameName 当 ROM 文件名做核心/压缩检测。
+      if (state.game.ext) emuGameName = `${state.game.name}.${state.game.ext}`;
     } else if (!(cached && cached.oversize)) {
       // prepare 失败/中止：EJS 会用自己的下载器再取一次。
       diagLog("rom_handoff", {

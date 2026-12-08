@@ -19,11 +19,22 @@
   var MAX_FILE = 64 * 1024 * 1024;        // 单文件缓存上限（真实游玩）
   var MAX_TOTAL = 512 * 1024 * 1024;      // 缓存总量上限
   var MAX_ENTRIES = 24;                   // 缓存条目上限
-  // 命中校验只读首尾各 32 字节：Android WebView 里 IndexedDB 记录可能
-  // 「size > 0 但 Blob 数据已读不出来」，EJS fetch(blob:) 会直接报
-  // Network Error。首尾指纹能发现不可读/截断/内容不符，开销可忽略。
+  // 命中校验只读首尾各 32 字节：新格式直接对内存 ArrayBuffer 取指纹；
+  // 旧 Blob 记录可能「size > 0 但数据已读不出来」（Android WebView），
+  // 首尾指纹能发现不可读/截断/内容不符，开销可忽略。
   var SIG_BYTES = 32;
   var SIG_TIMEOUT_MS = 2000;
+
+  // ArrayBuffer 化后的元数据：
+  //  - 字节记录（data: ArrayBuffer）与元数据记录同 store，DB version 仍为 1；
+  //  - 小元数据让 stats/prune/预取命中不必逐条 get 33MB，避免读放大；
+  //  - localStorage 镜像在 IDB 元数据丢失/写失败时兜底，避免逐条重建。
+  var META_KEY = "__retrotoys_rom_meta__";
+  var META_MIRROR_KEY = "retrotoys.romCacheMeta.v1";
+  var META_MAX = 64;
+  // 旧 Blob 迁移必须全量读一次；33MB 本地读通常远小于 15s，
+  // 不能沿用 SIG_TIMEOUT_MS=2000 的小切片超时。
+  var MIGRATE_TIMEOUT_MS = 15000;
 
   // 预取上限（老大拍板：所有候选单文件统一 32MB，不再分层）
   var PREFETCH_MAX = 10;
@@ -136,6 +147,135 @@
   }
 
   /**
+   * 跨 realm 的 ArrayBuffer 判定：VM/iframe 里 instanceof 可能失效，
+   * 用 Object.prototype.toString 兜底。
+   */
+  function isArrayBuffer(v) {
+    return !!v && (v instanceof ArrayBuffer ||
+      Object.prototype.toString.call(v) === "[object ArrayBuffer]");
+  }
+
+  /** 直接对内存字节取首尾指纹，成本 64 字节，无需 Blob 二次物化。 */
+  function dataSig(data) {
+    var n = Math.min(SIG_BYTES, data.byteLength);
+    if (n <= 0) return { head: "", tail: "" };
+    var u8 = new Uint8Array(data);
+    var head = bytesToHex(u8.subarray(0, n));
+    if (data.byteLength <= n) return { head: head, tail: head };
+    return { head: head, tail: bytesToHex(u8.subarray(data.byteLength - n)) };
+  }
+
+  /** 记录字节数：新格式看 data，旧格式退回 size / blob.size。 */
+  function recordSize(rec) {
+    if (isArrayBuffer(rec && rec.data)) return rec.data.byteLength;
+    if (rec && Number.isFinite(Number(rec.size)) && Number(rec.size) > 0) return Number(rec.size);
+    if (rec && rec.blob && Number(rec.blob.size) > 0) return Number(rec.blob.size);
+    return 0;
+  }
+
+  function normalizeMeta(raw) {
+    var out = { metaVersion: 1, entries: {} };
+    if (!raw || typeof raw !== "object" || !raw.entries || typeof raw.entries !== "object") return out;
+    for (var k in raw.entries) {
+      if (!Object.prototype.hasOwnProperty.call(raw.entries, k)) continue;
+      var e = raw.entries[k];
+      if (!e || typeof e !== "object") continue;
+      var size = Number(e.size);
+      var at = Number(e.at);
+      if (!Number.isFinite(size) || size < 0) continue;
+      out.entries[k] = {
+        size: size,
+        at: Number.isFinite(at) ? at : 0,
+        source: e.source === "prefetch" ? "prefetch" : "play",
+      };
+    }
+    return out;
+  }
+
+  function readMetaMirror() {
+    try {
+      return normalizeMeta(JSON.parse(localStorage.getItem(META_MIRROR_KEY) || "null"));
+    } catch (e) {
+      return normalizeMeta(null);
+    }
+  }
+
+  function writeMetaMirror(meta) {
+    try {
+      var keys = Object.keys(meta.entries);
+      if (keys.length > META_MAX) {
+        keys.sort(function (a, b) { return meta.entries[a].at - meta.entries[b].at; });
+        for (var i = 0; i < keys.length - META_MAX; i++) delete meta.entries[keys[i]];
+      }
+      localStorage.setItem(META_MIRROR_KEY, JSON.stringify(meta));
+    } catch (e) {}
+  }
+
+  /** 读 IDB 元数据并与 localStorage 镜像合并；按 at 取较新者。 */
+  async function readMeta(db) {
+    var meta = normalizeMeta(null);
+    try {
+      var raw = await idbRequest(
+        db.transaction(STORE, "readonly").objectStore(STORE).get(META_KEY)
+      );
+      meta = normalizeMeta(raw);
+    } catch (e) {}
+    var mirror = readMetaMirror();
+    var changed = false;
+    for (var k in mirror.entries) {
+      if (!Object.prototype.hasOwnProperty.call(mirror.entries, k)) continue;
+      var m = mirror.entries[k];
+      var cur = meta.entries[k];
+      if (!cur || m.at > cur.at) {
+        meta.entries[k] = m;
+        changed = true;
+      }
+    }
+    return { meta: meta, changed: changed };
+  }
+
+  /** 返回 IDB 是否写成功；镜像始终尽力写，失败也不抛错。 */
+  async function writeMeta(db, meta) {
+    var ok = false;
+    try {
+      var tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).put(meta, META_KEY);
+      await idbTxDone(tx);
+      ok = true;
+    } catch (e) {
+      // 元数据写失败不影响字节缓存；下次 stats 可重建。
+    }
+    writeMetaMirror(meta);
+    return ok;
+  }
+
+  async function updateMetaEntry(db, cacheKey, entry) {
+    try {
+      var got = await readMeta(db);
+      got.meta.entries[cacheKey] = entry;
+      // IDB 失败时镜像已尽量写入，调用方据此记 cache_meta，但不阻断字节缓存。
+      return await writeMeta(db, got.meta);
+    } catch (e) {
+      try {
+        var mirror = readMetaMirror();
+        mirror.entries[cacheKey] = entry;
+        writeMetaMirror(mirror);
+        return true;
+      } catch (e2) {
+        return false;
+      }
+    }
+  }
+
+  async function touchMeta(db, cacheKey, at, rec) {
+    return updateMetaEntry(db, cacheKey, {
+      size: recordSize(rec),
+      at: at,
+      source: (rec && rec.source === "prefetch") ? "prefetch" : "play",
+    });
+  }
+
+  /**
    * 首尾指纹。读取失败/超时会 reject，调用方按「记录不可用」处理。
    * 旧记录没有 head/tail 时只做可读性校验，向后兼容。
    */
@@ -154,12 +294,9 @@
   }
 
   /**
-   * 校验一条缓存记录是否可安全交给 EJS：
-   *  - blob 存在且非空；
-   *  - 元数据 size 与 blob.size 一致；
-   *  - 首尾字节真的读得出来（WebView 里 IDB Blob 失联会在这里暴露）；
-   *  - 若写入时存了指纹，首尾必须完全一致。
-   * 返回 { ok, reason, sig, expected }。
+   * 校验一条缓存记录。新格式直接对内存字节校验；旧 Blob 只能证明
+   * 「小切片可读」，全量可用性由 migrateLegacy 在真实游玩时验证。
+   * 返回 { ok, kind, reason, size, data?/blob?, sig, expected }。
    */
   async function inspectRecord(rec) {
     var expected = {
@@ -167,37 +304,52 @@
       head: (rec && typeof rec.head === "string") ? rec.head : "",
       tail: (rec && typeof rec.tail === "string") ? rec.tail : "",
     };
+
+    // 新格式：ArrayBuffer 随记录走，不需要二次物化。
+    if (rec && isArrayBuffer(rec.data)) {
+      var data = rec.data;
+      var size = data.byteLength;
+      if (size <= 0) {
+        return { ok: false, kind: "data", reason: "invalid_record", size: 0, sig: null, expected: expected };
+      }
+      var sig = dataSig(data);
+      if (expected.size > 0 && expected.size !== size) {
+        return { ok: false, kind: "data", reason: "size_mismatch", size: size, sig: sig, expected: expected };
+      }
+      if (expected.head && expected.head !== sig.head) {
+        return { ok: false, kind: "data", reason: "head_mismatch", size: size, sig: sig, expected: expected };
+      }
+      if (expected.tail && expected.tail !== sig.tail) {
+        return { ok: false, kind: "data", reason: "tail_mismatch", size: size, sig: sig, expected: expected };
+      }
+      return { ok: true, kind: "data", reason: "", size: size, data: data, sig: sig, expected: expected };
+    }
+
+    // 旧格式：沿用原逻辑；small slice 可读不代表全量可读。
     if (!rec || !rec.blob || typeof rec.blob.size !== "number" || rec.blob.size <= 0) {
-      return { ok: false, reason: "invalid_record", sig: null, expected: expected };
+      return { ok: false, kind: "blob", reason: "invalid_record", size: 0, sig: null, expected: expected };
     }
     var actualSize = rec.blob.size;
-    var sig = null;
+    var sig2 = null;
     try {
-      sig = await blobSig(rec.blob);
+      sig2 = await blobSig(rec.blob);
     } catch (err) {
-      return { ok: false, reason: "unreadable", sig: null, expected: expected };
+      return { ok: false, kind: "blob", reason: "unreadable", size: actualSize, sig: null, expected: expected };
     }
     if (expected.size > 0 && expected.size !== actualSize) {
-      return { ok: false, reason: "size_mismatch", sig: sig, expected: expected };
+      return { ok: false, kind: "blob", reason: "size_mismatch", size: actualSize, sig: sig2, expected: expected };
     }
-    if (expected.head && expected.head !== sig.head) {
-      return { ok: false, reason: "head_mismatch", sig: sig, expected: expected };
+    if (expected.head && expected.head !== sig2.head) {
+      return { ok: false, kind: "blob", reason: "head_mismatch", size: actualSize, sig: sig2, expected: expected };
     }
-    if (expected.tail && expected.tail !== sig.tail) {
-      return { ok: false, reason: "tail_mismatch", sig: sig, expected: expected };
+    if (expected.tail && expected.tail !== sig2.tail) {
+      return { ok: false, kind: "blob", reason: "tail_mismatch", size: actualSize, sig: sig2, expected: expected };
     }
-    return { ok: true, reason: "", sig: sig, expected: expected };
+    return { ok: true, kind: "blob", reason: "", size: actualSize, blob: rec.blob, sig: sig2, expected: expected };
   }
 
   async function deleteCacheKey(db, cacheKey) {
-    try {
-      var tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).delete(cacheKey);
-      await idbTxDone(tx);
-      return true;
-    } catch (e) {
-      return false;
-    }
+    return deleteKeys(db, [cacheKey]);
   }
 
   /** 异步读取配额估算；失败/超时返回空对象，绝不阻塞缓存主流程。 */
@@ -274,9 +426,90 @@
   }
 
   /**
-   * 读取缓存。touch=true 时刷新 at（真实游玩）；异常/无效记录返回 null。
-   * onBad(reason, hadRecord) 只用于调用方提示「缓存失效/被清理」，
-   * 不参与缓存判定。
+   * 旧 Blob 记录迁移：先全量读原 Blob（必须在任何 put 之前），校验通过后
+   * 原地写 data 记录。读不出/校验不符返回 null，由调用方删除 key 并重下。
+   * 写失败仍返回内存数据，让本次游戏先启动；旧记录保留，下次再试。
+   */
+  async function migrateLegacy(db, cacheKey, rec, checked) {
+    var started = Date.now();
+    var buf = null;
+    try {
+      // 关键：读的是原 Blob，且发生在任何 put 之前；不要先 touch 再读。
+      buf = await withTimeout(
+        Promise.resolve().then(function () { return checked.blob.arrayBuffer(); }),
+        MIGRATE_TIMEOUT_MS,
+        "读取旧缓存"
+      );
+    } catch (err) {
+      diag("cache_migrate", {
+        expectedKey: cacheKey,
+        result: "failed",
+        reason: "unreadable",
+        detail: String((err && err.message) || err).slice(0, 120),
+        size: checked.size,
+        elapsedMs: Date.now() - started,
+      });
+      return null;
+    }
+
+    var size = buf.byteLength;
+    var sig = dataSig(buf);
+    if (!size ||
+        (checked.expected.size > 0 && checked.expected.size !== size) ||
+        (checked.expected.head && checked.expected.head !== sig.head) ||
+        (checked.expected.tail && checked.expected.tail !== sig.tail)) {
+      diag("cache_migrate", {
+        expectedKey: cacheKey,
+        result: "failed",
+        reason: "mismatch",
+        size: size,
+        expectedSize: checked.expected.size,
+        head: sig.head,
+        expectedHead: checked.expected.head,
+        tail: sig.tail,
+        expectedTail: checked.expected.tail,
+        elapsedMs: Date.now() - started,
+      });
+      return null;
+    }
+
+    var at = Number(rec && rec.at) || 0;
+    var gameId = (rec && rec.gameId) || String(cacheKey).split("@")[0];
+    var source = (rec && rec.source === "prefetch") ? "prefetch" : "play";
+    var next = { gameId: gameId, size: size, at: at, source: source, data: buf, head: sig.head, tail: sig.tail };
+    try {
+      var tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).put(next, cacheKey);
+      await idbTxDone(tx);
+      await updateMetaEntry(db, cacheKey, { size: size, at: at, source: source });
+      diag("cache_migrate", {
+        expectedKey: cacheKey,
+        result: "ok",
+        size: size,
+        elapsedMs: Date.now() - started,
+      });
+      return { data: buf, size: size, at: at, format: "data", migrated: true };
+    } catch (err) {
+      // 写失败不阻塞本次游戏：数据已在内存里；旧记录保留，下次再试。
+      diag("cache_migrate", {
+        expectedKey: cacheKey,
+        result: "failed",
+        reason: "write_failed",
+        detail: String((err && err.message) || err).slice(0, 120),
+        size: size,
+        elapsedMs: Date.now() - started,
+      });
+      return { data: buf, size: size, at: at, format: "data", migrated: false };
+    }
+  }
+
+  /**
+   * 读取缓存。touch=true（真实游玩）时：
+   *  - 新格式 data 直接命中；
+   *  - 旧 Blob 全量读一次，成功则迁移为 data，失败则删除 key 返回 null；
+   *  - touch 只写小元数据，绝不重新 put 33MB 字节记录。
+   * touch=false（预取/peek）时旧 Blob 存在即命中，不迁移、不删除。
+   * onBad(reason, hadRecord) 只用于调用方提示，不参与缓存判定。
    */
   async function readInternal(db, cacheKey, touch, onBad) {
     var started = Date.now();
@@ -289,15 +522,15 @@
       if (onBad) { try { onBad("read_error", false); } catch (e) {} }
       return null;
     }
+
     var checked = await inspectRecord(rec);
     if (!checked.ok) {
       if (onBad) { try { onBad(checked.reason, !!rec); } catch (e) {} }
-      // 坏记录（典型：IDB 里 size 还在、Blob 已读不出来）先删掉，
-      // 让 prepare() 当 miss 重新下载并覆盖，避免第二次进入必现网络错误。
+      // 坏记录先删掉，让 prepare() 当 miss 重新下载并覆盖，避免反复失败。
       diag("cache_bad", {
         expectedKey: cacheKey,
         reason: checked.reason,
-        size: rec && rec.blob && Number(rec.blob.size) || 0,
+        size: checked.size || recordSize(rec),
         expectedSize: checked.expected.size,
         expectedHead: checked.expected.head,
         head: checked.sig ? checked.sig.head : "",
@@ -309,70 +542,141 @@
       diag("cache_read", { expectedKey: cacheKey, hit: false, reason: checked.reason, elapsedMs: Date.now() - started });
       return null;
     }
+
+    var hit = null;
+    if (checked.kind === "data") {
+      hit = { data: checked.data, size: checked.size, at: Number(rec.at) || 0, format: "data" };
+    } else if (touch) {
+      // 真实游玩：旧 Blob 必须全量读一次确认可用，再决定迁移/删除。
+      var migrated = await migrateLegacy(db, cacheKey, rec, checked);
+      if (!migrated) {
+        if (onBad) { try { onBad("legacy_unreadable", true); } catch (e) {} }
+        diag("cache_bad", {
+          expectedKey: cacheKey,
+          reason: "legacy_unreadable",
+          size: checked.size,
+          expectedSize: checked.expected.size,
+          head: checked.sig ? checked.sig.head : "",
+          tail: checked.sig ? checked.sig.tail : "",
+          elapsedMs: Date.now() - started,
+        });
+        await deleteCacheKey(db, cacheKey);
+        diag("cache_read", {
+          expectedKey: cacheKey,
+          hit: false,
+          reason: "legacy_unreadable",
+          elapsedMs: Date.now() - started,
+        });
+        return null;
+      }
+      hit = migrated;
+    } else {
+      // 预取/peek：不付全量读成本；真实游玩时再迁移。
+      hit = { data: null, size: checked.size, at: Number(rec.at) || 0, format: "blob", legacy: true };
+    }
+
+    // LRU 的 at 以元数据为准；元数据缺失时退回记录里的 at。
+    var metaInfo = await readMeta(db);
+    var metaEntry = metaInfo.meta.entries[cacheKey];
+    if (metaEntry && Number.isFinite(metaEntry.at)) hit.at = metaEntry.at;
+    if (metaInfo.changed) await writeMeta(db, metaInfo.meta);
+
     var touched = false;
     if (touch) {
-      try {
-        var wtx = db.transaction(STORE, "readwrite");
-        var store = wtx.objectStore(STORE);
-        var req = store.get(cacheKey);
-        req.onsuccess = function () {
-          var cur = req.result;
-          if (cur && cur.blob && cur.blob.size > 0) {
-            var next = Object.assign({}, cur, { at: Date.now() });
-            // 旧记录没有指纹时顺手补上，后续命中就能发现截断/内容不符。
-            if (checked.sig && cur.blob.size === rec.blob.size) {
-              if (!next.head) next.head = checked.sig.head;
-              if (!next.tail) next.tail = checked.sig.tail;
-            }
-            try { store.put(next, cacheKey); } catch (e) {}
-          }
-        };
-        await idbTxDone(wtx);
-        touched = true;
-      } catch (err) {
-        logWriteError({ expectedKey: cacheKey, error: String((err && err.message) || err), source: "touch" });
-      }
+      var now = Date.now();
+      // 关键：只写小元数据，不 put 33MB 记录，也不重新 put Blob。
+      touched = await touchMeta(db, cacheKey, now, rec);
+      if (touched) hit.at = now;
     }
+
     diag("cache_read", {
       expectedKey: cacheKey,
       hit: true,
-      size: rec.blob.size,
+      size: hit.size,
       expectedSize: checked.expected.size,
       head: checked.sig ? checked.sig.head : "",
-      at: Number(rec.at) || 0,
+      at: hit.at,
       touched: touched,
+      format: hit.format,
+      migrated: !!hit.migrated,
       elapsedMs: Date.now() - started,
     });
-    return rec;
+    return hit;
   }
 
-  /** 逐 key 读取元数据，绝不 getAll()（避免一次性把 Blob 拉进内存）。 */
+  /**
+   * 统计只用小元数据，绝不逐条 get 数据记录（ArrayBuffer 化后那是 33MB×N）。
+   * 元数据缺失的未知 key 才回退 get 一次并回填；META_KEY 不计入条目/字节。
+   */
   async function statsInternal(db) {
     var keys = await idbRequest(
       db.transaction(STORE, "readonly").objectStore(STORE).getAllKeys()
     );
+    var got = await readMeta(db);
+    var meta = got.meta;
+    var changed = got.changed;
     var rows = [];
     var total = 0;
+    var actual = {};
+
     for (var i = 0; i < keys.length; i++) {
-      var rec = null;
-      try {
-        rec = await idbRequest(
-          db.transaction(STORE, "readonly").objectStore(STORE).get(keys[i])
-        );
-      } catch (e) {}
-      var size = Number(rec && rec.size) || Number(rec && rec.blob && rec.blob.size) || 0;
-      rows.push({ key: keys[i], size: size, at: Number(rec && rec.at) || 0 });
-      total += size;
+      var k = keys[i];
+      if (k === META_KEY) continue;
+      actual[k] = true;
+      var e = meta.entries[k];
+      if (!e || !Number.isFinite(Number(e.size))) {
+        // 元数据缺失（旧客户端写入/元数据丢失）：只对未知 key 做一次 get。
+        // 旧 Blob 的 get 很便宜；新 ArrayBuffer 记录通常不会走到这里。
+        var rec = null;
+        try {
+          rec = await idbRequest(
+            db.transaction(STORE, "readonly").objectStore(STORE).get(k)
+          );
+        } catch (err) {}
+        e = {
+          size: recordSize(rec),
+          at: Number(rec && rec.at) || 0,
+          source: (rec && rec.source === "prefetch") ? "prefetch" : "play",
+        };
+        meta.entries[k] = e;
+        changed = true;
+      }
+      rows.push({ key: k, size: e.size, at: e.at });
+      total += e.size;
+    }
+
+    // 清理已不存在记录的孤儿元数据。
+    for (var ek in meta.entries) {
+      if (!Object.prototype.hasOwnProperty.call(meta.entries, ek)) continue;
+      if (!actual[ek]) { delete meta.entries[ek]; changed = true; }
+    }
+
+    if (changed) {
+      try { await writeMeta(db, meta); } catch (e) {}
     }
     return { rows: rows, total: total };
   }
 
   async function deleteKeys(db, keys) {
-    if (!keys.length) return;
-    var tx = db.transaction(STORE, "readwrite");
-    var store = tx.objectStore(STORE);
-    for (var i = 0; i < keys.length; i++) store.delete(keys[i]);
-    await idbTxDone(tx);
+    if (!keys.length) return false;
+    try {
+      var tx = db.transaction(STORE, "readwrite");
+      var store = tx.objectStore(STORE);
+      for (var i = 0; i < keys.length; i++) store.delete(keys[i]);
+      await idbTxDone(tx);
+      var got = await readMeta(db);
+      var changed = false;
+      for (var j = 0; j < keys.length; j++) {
+        if (Object.prototype.hasOwnProperty.call(got.meta.entries, keys[j])) {
+          delete got.meta.entries[keys[j]];
+          changed = true;
+        }
+      }
+      if (changed) await writeMeta(db, got.meta);
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   /** 真实游玩写入后的清理：同游戏旧版本先删，再按 at 淘汰到上限。 */
@@ -425,20 +729,24 @@
     });
   }
 
-  async function writeInternal(db, cacheKey, gameId, blob, opts) {
+  async function writeInternal(db, cacheKey, gameId, data, opts) {
     opts = opts || {};
     var prefetch = opts.prefetch === true;
+    var size = data && data.byteLength;
+    if (!size) throw new Error("ROM 为空");
     // 指纹只是首尾各 32 字节；算不出来不影响写入，命中时退化为可读性校验。
     var sig = null;
-    try { sig = await blobSig(blob); } catch (e) {}
+    try { sig = dataSig(data); } catch (e) {}
+
+    var at = prefetch ? 0 : Date.now();
     var tx = db.transaction(STORE, "readwrite");
     var record = {
       gameId: gameId,
-      size: blob.size,
+      size: size,
       // 预取记录 at=0：一旦容量吃紧，优先淘汰没真正玩过的预取内容。
-      at: prefetch ? 0 : Date.now(),
+      at: at,
       source: prefetch ? "prefetch" : "play",
-      blob: blob,
+      data: data,
     };
     if (sig) {
       record.head = sig.head;
@@ -446,6 +754,20 @@
     }
     tx.objectStore(STORE).put(record, cacheKey);
     await idbTxDone(tx);
+
+    var metaOk = false;
+    try {
+      metaOk = await updateMetaEntry(db, cacheKey, { size: size, at: at, source: record.source });
+    } catch (e) {}
+    if (!metaOk) {
+      // 元数据失败不影响字节缓存；stats 会兜底重建。
+      diag("cache_meta", {
+        expectedKey: cacheKey,
+        result: "failed",
+        reason: "write_failed",
+      });
+    }
+
     if (!prefetch && opts.prune !== false) await pruneInternal(db, cacheKey, gameId);
     return sig;
   }
@@ -482,10 +804,26 @@
   }
 
   /**
-   * 流式下载 ROM。gzip 时 Content-Length 是压缩长度、body 是解压后字节，
-   * 进度与上限优先用 X-Retro-Rom-Size（原始大小）。
+   * 把流式 chunk 拼成连续 ArrayBuffer。已知解码后大小且与实际一致时
+   * 预分配精确 buffer，减少“chunks + 拼接副本”的峰值；否则按实际长度。
    */
-  async function fetchBlob(url, opts) {
+  function concatChunks(chunks, loaded, expected) {
+    if (!loaded) throw new Error("ROM 为空");
+    var exact = (expected > 0 && expected === loaded);
+    var out = new Uint8Array(exact ? expected : loaded);
+    var off = 0;
+    for (var i = 0; i < chunks.length; i++) {
+      out.set(chunks[i], off);
+      off += chunks[i].length;
+    }
+    return out.buffer;
+  }
+
+  /**
+   * 流式下载 ROM，返回连续 ArrayBuffer。gzip 时 Content-Length 是压缩长度、
+   * body 是解压后字节，进度与上限优先用 X-Retro-Rom-Size（原始大小）。
+   */
+  async function fetchRomData(url, opts) {
     opts = opts || {};
     // 预取传 32MB，真实游玩走默认 64MB；header 与流式检查必须同一上限。
     var maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : MAX_FILE;
@@ -502,17 +840,17 @@
     if (limitLength > maxBytes) return { oversize: true, size: limitLength };
 
     if (!res.body || typeof res.body.getReader !== "function") {
-      var whole = await res.blob();
-      if (whole.size > maxBytes) return { oversize: true, size: whole.size };
-      if (!whole.size) throw new Error("ROM 为空");
+      var whole = await res.arrayBuffer(); // 不再产生 Blob
+      if (whole.byteLength > maxBytes) return { oversize: true, size: whole.byteLength };
+      if (!whole.byteLength) throw new Error("ROM 为空");
       return {
-        blob: whole,
-        size: whole.size,
+        data: whole,
+        size: whole.byteLength,
         expectedSize: decodedLength,
         // fetch 会自动解压 Content-Encoding: gzip；解压后字节应与
         // X-Retro-Rom-Size 一致。不一致说明拿到的不是可直接播放的字节，
         // 本次仍可尝试启动，但绝不能写进缓存，否则下次进入必坏。
-        decodedMismatch: decodedLength > 0 && whole.size !== decodedLength,
+        decodedMismatch: decodedLength > 0 && whole.byteLength !== decodedLength,
       };
     }
 
@@ -541,9 +879,10 @@
       }
       if (opts.onProgress) opts.onProgress(loaded, displayTotal, isDecoded);
     }
-    if (!loaded) throw new Error("ROM 为空");
+    var data = concatChunks(chunks, loaded, decodedLength);
+    chunks.length = 0; // 尽快释放引用，降低峰值
     return {
-      blob: new Blob(chunks),
+      data: data,
       size: loaded,
       expectedSize: decodedLength,
       // 同上：解码后大小必须与 X-Retro-Rom-Size 对得上才允许入缓存。
@@ -575,18 +914,19 @@
           badReason = reason || "invalid_record";
           badHadRecord = !!hadRecord;
         });
-        if (hit) {
+        if (hit && isArrayBuffer(hit.data)) {
           // 命中路径不经过下面的 finally（那段只包住下载/写入），手动关闭。
           try { db.close(); } catch (e) {}
           if (opts.onStatus) opts.onStatus("已从本地缓存读取 ROM，正在启动模拟器…");
-          return { blob: hit.blob, hit: true };
+          return { data: hit.data, size: hit.size, hit: true, migrated: !!hit.migrated };
         }
+        // 防御：正常不会走到这里；旧格式在 touch=true 时要么迁移成功，要么返回 null。
       } catch (err) {
         console.warn("[rom-cache] 读取缓存失败", err);
       }
     }
 
-    // skipRead 是「blob 读不出来」后的重下重试，调用方已经给过更准确的提示。
+    // skipRead 保留给「已知记录不可用」的调用方/测试；此时不重复提示缓存失效。
     if (opts.onStatus && !opts.skipRead) {
       if (badHadRecord) {
         opts.onStatus("本地缓存已失效，正在重新下载 ROM…");
@@ -601,7 +941,7 @@
     }
 
     try {
-      var got = await fetchBlob(url, {
+      var got = await fetchRomData(url, {
         signal: opts.signal,
         onProgress: function (loaded, total, isDecoded) {
           if (opts.onProgress) opts.onProgress(loaded, total, isDecoded);
@@ -628,17 +968,17 @@
           reason: "size_mismatch",
         });
         if (opts.onStatus) opts.onStatus("ROM 大小校验异常，本次不缓存，正在启动模拟器…");
-        return { blob: got.blob };
+        return { data: got.data, size: got.size };
       }
       var written = false;
       if (db) {
         try {
-          var sig = await writeInternal(db, cacheKey, game.id, got.blob, {});
+          var sig = await writeInternal(db, cacheKey, game.id, got.data, {});
           written = true;
           markCached();
           diag("cache_write", {
             expectedKey: cacheKey,
-            size: got.blob.size,
+            size: got.data.byteLength,
             expectedSize: got.expectedSize || 0,
             head: sig ? sig.head : "",
             hit: false,
@@ -646,7 +986,7 @@
         } catch (err) {
           logWriteError({
             expectedKey: cacheKey,
-            size: got.blob.size,
+            size: got.data.byteLength,
             error: String((err && err.message) || err),
             source: "rom_cache_write",
           });
@@ -656,7 +996,7 @@
       if (opts.onStatus) {
         opts.onStatus(written ? "ROM 已缓存，正在启动模拟器…" : "ROM 下载完成，正在启动模拟器…");
       }
-      return { blob: got.blob };
+      return { data: got.data, size: got.size };
     } catch (err) {
       if (err && err.name === "AbortError") return null;
       throw err;
@@ -963,6 +1303,8 @@
       } catch (err) {
         return;
       }
+      var known = {};
+      current.rows.forEach(function (row) { known[row.key] = row; });
       var entryCount = current.rows.length;
       var cacheBytes = current.total;
       var sessionBytes = 0;
@@ -994,14 +1336,18 @@
           continue;
         }
         var cacheKey = key(pick.id, item.romVersion);
-        try {
-          var hit = await readInternal(db, cacheKey, false);
-          if (hit) {
-            stats0.hits++;
-            diag("cache_hit", { gameId: pick.id, expectedKey: cacheKey, size: hit.blob.size, touched: false });
-            continue;
-          }
-        } catch (e) {}
+        // 命中只看 key/元数据，不 get 整条 33MB 记录；坏记录留给真实游玩修复。
+        var existing = known[cacheKey];
+        if (existing) {
+          stats0.hits++;
+          diag("cache_hit", {
+            gameId: pick.id,
+            expectedKey: cacheKey,
+            size: existing.size,
+            touched: false,
+          });
+          continue;
+        }
         // 预取不淘汰真实记录：容量不足就跳过，而不是 prune。
         if (entryCount >= MAX_ENTRIES || cacheBytes + size > MAX_TOTAL) {
           stats0.skipped++;
@@ -1011,7 +1357,7 @@
         var romUrl = apiBase + "/api/games/" + encodeURIComponent(pick.id) +
           "/rom?v=" + encodeURIComponent(pick.id + "-" + item.romVersion);
         try {
-          var got = await fetchBlob(romUrl, { signal: signal, maxBytes: PREFETCH_MAX_FILE });
+          var got = await fetchRomData(romUrl, { signal: signal, maxBytes: PREFETCH_MAX_FILE });
           if (signal && signal.aborted) break;
           if (got.oversize) {
             stats0.skipped++;
@@ -1030,30 +1376,32 @@
             continue;
           }
           // 接口 size 与实际解压后大小不一致时，以实际字节为准再卡一次 32MB。
-          if (got.blob.size > PREFETCH_MAX_FILE) {
+          if (got.data.byteLength > PREFETCH_MAX_FILE) {
             stats0.skipped++;
-            diag("prefetch_skip", { gameId: pick.id, reason: "oversize", size: got.blob.size });
+            diag("prefetch_skip", { gameId: pick.id, reason: "oversize", size: got.data.byteLength });
             continue;
           }
-          if (sessionBytes + got.blob.size > PREFETCH_TOTAL_BUDGET) {
+          if (sessionBytes + got.data.byteLength > PREFETCH_TOTAL_BUDGET) {
             stats0.skipped++;
-            diag("prefetch_skip", { gameId: pick.id, reason: "budget", size: got.blob.size });
+            diag("prefetch_skip", { gameId: pick.id, reason: "budget", size: got.data.byteLength });
             continue;
           }
-          await writeInternal(db, cacheKey, pick.id, got.blob, { prefetch: true, prune: false });
+          await writeInternal(db, cacheKey, pick.id, got.data, { prefetch: true, prune: false });
+          known[cacheKey] = { key: cacheKey, size: got.data.byteLength, at: 0 };
           entryCount++;
-          cacheBytes += got.blob.size;
-          sessionBytes += got.blob.size;
-          stats0.bytes += got.blob.size;
-          // 实际 Blob 比接口 size 大导致超限：删掉刚写入的预取项，不碰真实记录。
+          cacheBytes += got.data.byteLength;
+          sessionBytes += got.data.byteLength;
+          stats0.bytes += got.data.byteLength;
+          // 实际字节比接口 size 大导致超限：删掉刚写入的预取项，不碰真实记录。
           if (entryCount > MAX_ENTRIES || cacheBytes > MAX_TOTAL) {
             try { await deleteKeys(db, [cacheKey]); } catch (e) {}
+            delete known[cacheKey];
             entryCount--;
-            cacheBytes -= got.blob.size;
-            sessionBytes -= got.blob.size;
-            stats0.bytes -= got.blob.size;
+            cacheBytes -= got.data.byteLength;
+            sessionBytes -= got.data.byteLength;
+            stats0.bytes -= got.data.byteLength;
             stats0.skipped++;
-            diag("prefetch_skip", { gameId: pick.id, reason: "cache_full", size: got.blob.size });
+            diag("prefetch_skip", { gameId: pick.id, reason: "cache_full", size: got.data.byteLength });
           }
         } catch (err) {
           if (err && err.name === "AbortError") break;
@@ -1148,5 +1496,11 @@
     stopPrefetch: stopPrefetch,
     // 供 Phase 3 分桶排序复用/测试
     _pickCandidates: pickCandidates,
+    // 测试钩子：_fetchBlob 为历史名称兼容，实际实现已改为 ArrayBuffer
+    _fetchBlob: fetchRomData,
+    _fetchRomData: fetchRomData,
+    _statsInternal: statsInternal,
+    _readInternal: readInternal,
+    _META_KEY: META_KEY,
   };
 })();
