@@ -340,6 +340,40 @@ $("#refresh").addEventListener("click", async () => {
   }
 });
 
+// 诊断入口：默认隐藏，只有 diag.js 成功加载时才显示；开关状态存 localStorage。
+function bindDiagnostics() {
+  const box = $("#diag-box");
+  const toggle = $("#diag-toggle");
+  const exportBtn = $("#diag-export");
+  const clearBtn = $("#diag-clear");
+  if (!box || !toggle || !exportBtn || !clearBtn) return;
+  const diag = window.RT_DIAG;
+  if (!diag) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  toggle.checked = diag.isEnabled();
+  toggle.addEventListener("change", () => {
+    const on = diag.setEnabled(toggle.checked);
+    toast(on ? "本地诊断已开启（不上传）" : "本地诊断已关闭");
+  });
+  exportBtn.addEventListener("click", async () => {
+    try {
+      await diag.export();
+      toast("诊断已导出");
+    } catch (e) {
+      toast("导出失败：" + ((e && e.message) || e));
+    }
+  });
+  clearBtn.addEventListener("click", () => {
+    diag.clear();
+    toast("诊断记录已清空");
+  });
+}
+
+bindDiagnostics();
+
 (async function init() {
   try {
     // 先用本地缓存立即渲染；NAS 上的偏好到达后再刷新「最近游玩」。

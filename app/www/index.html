@@ -44,6 +44,17 @@
     <nav id="systems" class="systems"></nav>
     <div class="sidebar-foot">
       <div id="userbox" class="userbox"></div>
+      <div id="diag-box" class="diag-box" hidden>
+        <label class="diag-title">
+          <input id="diag-toggle" type="checkbox" />
+          <span>本地诊断</span>
+        </label>
+        <p class="diag-note">仅保存在本机，不上传任何数据。</p>
+        <div class="diag-actions">
+          <button id="diag-export" class="btn ghost" type="button">导出</button>
+          <button id="diag-clear" class="btn ghost" type="button">清空</button>
+        </div>
+      </div>
       <div class="tips">
         把 ROM 放进 <code>com.kris.retrotoys/roms</code> 目录，按机型分子目录即可自动识别。
       </div>
@@ -63,6 +74,7 @@
 
 <div id="toast" class="toast" hidden></div>
 
+<script src="js/diag.js"></script>
 <script src="js/prefs.js"></script>
 <script src="js/app.js"></script>
 </body>

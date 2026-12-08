@@ -17,6 +17,8 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const zlib = require("node:zlib");
+const { pipeline } = require("node:stream/promises");
 const { detectSystem, listSystems, getSystem, allExtensions } = require("./systems");
 
 const PORT = Number(process.env.PORT || 0);
@@ -35,6 +37,33 @@ const ROM_DIRS = (process.env.RETRO_ROM_DIRS || path.join(__dirname, "..", "..",
 
 const APP_VERSION = process.env.TRIM_APPVER || "dev";
 
+// ---------------------------------------------------------------- ROM gzip
+//
+// ROM 在 2 Mbps 中继下首次下载很慢。对「游戏镜像类」文件（非 zip/7z/chd/cso
+// 等已压缩格式）在服务端预压缩成 .gz，用 Content-Encoding: gzip 让浏览器
+// 自动解压，前端可以继续按 Blob 缓存解压后的内容。
+//
+// 红线：
+//  - HEAD 与 GET 必须走同一套 representation 选择，否则 EJS 回退路径的
+//    content-length 比较会错位；
+//  - ETag 保留 base `size-mtime`，gzip 变体只追加 `-gz`，`?v=` immutable
+//    判断用 baseVersion 比较；
+//  - 所有 ROM 响应（含 304/416）都带 Vary: Accept-Encoding；
+//  - Range 请求强制 identity，避免 gzip + 206 的复杂语义。
+const ROM_GZIP_ENABLED = process.env.RETROTOYS_ROM_GZIP !== "0";
+const ROM_GZIP_MIN_SIZE = 64 * 1024;              // 小于 64KB 不压缩
+const ROM_GZIP_MAX_SIZE = 64 * 1024 * 1024;       // 与前端单文件缓存上限一致
+const ROM_GZIP_LEVEL = 6;
+const ROM_GZIP_CACHE_DIR = path.resolve(
+  process.env.RETROTOYS_ROM_GZIP_DIR || path.join(DATA_DIR, "cache", "rom-gzip")
+);
+const ROM_GZIP_SKIP_EXT = new Set([
+  ".zip", ".7z", ".chd", ".cso", ".gz", ".adz", ".lha", ".rar", ".dms",
+]);
+const romGzipJobs = new Map();      // cachePath -> Promise<stat|null>（single-flight）
+const romGzipFailed = new Map();    // cachePath -> 失败时间（30 秒负缓存）
+let romGzipChain = Promise.resolve(); // 压缩任务串行，保护 NAS CPU
+
 /**
  * 构建指纹：内容哈希而不是「安装时间」。同一个 fpk 无论重装多少次都得到
  * 同一个值，代码一改就必然变化。HTML 里所有本地 css/js 引用都会带上
@@ -47,6 +76,7 @@ function computeBuildId() {
     path.join(WWW_DIR, "index.html"),
     path.join(WWW_DIR, "play.html"),
     path.join(WWW_DIR, "js", "prefs.js"),
+    path.join(WWW_DIR, "js", "diag.js"),
     path.join(WWW_DIR, "js", "app.js"),
     path.join(WWW_DIR, "js", "play.js"),
     path.join(WWW_DIR, "css", "style.css"),
@@ -112,6 +142,238 @@ function log(...args) {
 
 function md5(s) {
   return crypto.createHash("md5").update(s).digest("hex");
+}
+
+// ---- ROM 版本 / ETag / gzip 辅助（纯函数）
+
+/** 与 ETag、前端 IDB key 完全同源的 ROM 版本号：size-mtime（十六进制）。 */
+function romVersionOf(stat) {
+  return `${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}`;
+}
+
+/** identity 变体的强 ETag。 */
+function etagBase(version) {
+  return `"${version}"`;
+}
+
+/** gzip 变体：在结束引号前追加 `-gz`，base 部分保持完全不变。 */
+function etagGzip(baseEtag) {
+  const raw = String(baseEtag || "").trim();
+  if (raw.endsWith('"')) return raw.slice(0, -1) + '-gz"';
+  return raw + "-gz";
+}
+
+/**
+ * 解析 Accept-Encoding。必须处理 `gzip;q=0`、`*;q=0`、大小写和空格，
+ * 不能简单 includes("gzip")。
+ */
+function acceptsGzip(req) {
+  const raw = String(req.headers["accept-encoding"] || "").trim();
+  if (!raw) return false;
+  let gzipQ = null;
+  let starQ = null;
+  for (const part of raw.split(",")) {
+    const bits = String(part).split(";");
+    const name = bits[0].trim().toLowerCase();
+    if (!name) continue;
+    let q = 1;
+    for (let i = 1; i < bits.length; i++) {
+      const m = /^\s*q\s*=\s*([0-9]*\.?[0-9]+)\s*$/i.exec(bits[i]);
+      if (m) {
+        const n = Number(m[1]);
+        q = Number.isFinite(n) ? n : 0;
+      }
+    }
+    if (name === "gzip" || name === "x-gzip") gzipQ = q;
+    else if (name === "*") starQ = q;
+  }
+  if (gzipQ !== null) return gzipQ > 0;
+  if (starQ !== null) return starQ > 0;
+  return false;
+}
+
+function isGzipEligible(req, abs, stat) {
+  if (!ROM_GZIP_ENABLED) return false;
+  if (!stat || !stat.isFile()) return false;
+  // Range 强制 identity：gzip + 206 的语义复杂，EJS 也很少对 ROM 发 Range。
+  if (req.headers.range) return false;
+  if (stat.size < ROM_GZIP_MIN_SIZE || stat.size > ROM_GZIP_MAX_SIZE) return false;
+  const ext = path.extname(abs).toLowerCase();
+  return !ROM_GZIP_SKIP_EXT.has(ext);
+}
+
+/** 缓存文件名用绝对路径 + baseVersion 哈希，避免不同 ROM 的 size-mtime 撞车。 */
+function gzipCachePath(abs, baseVersion) {
+  return path.join(ROM_GZIP_CACHE_DIR, md5(`${abs}|${baseVersion}`) + ".gz");
+}
+
+/**
+ * 确保预压缩文件存在。single-flight + 串行执行，HEAD/GET 并发只压一次。
+ * 压缩失败只返回 null（调用方回退 identity），不向 HTTP 层抛错。
+ */
+async function ensureGzipFile(abs, cachePath) {
+  const good = async () => {
+    try {
+      const st = await fsp.stat(cachePath);
+      if (st.isFile() && st.size > 0) return st;
+    } catch {}
+    return null;
+  };
+  const ready = await good();
+  if (ready) return ready;
+  const failedAt = romGzipFailed.get(cachePath);
+  if (failedAt && Date.now() - failedAt < 30 * 1000) return null;
+  if (romGzipJobs.has(cachePath)) return romGzipJobs.get(cachePath);
+
+  const job = romGzipChain.then(async () => {
+    // 排队期间可能已被别的请求生成，重新确认一次。
+    const again = await good();
+    if (again) return again;
+    const tmp = `${cachePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    try {
+      await fsp.mkdir(ROM_GZIP_CACHE_DIR, { recursive: true });
+      await pipeline(
+        fs.createReadStream(abs),
+        zlib.createGzip({ level: ROM_GZIP_LEVEL }),
+        fs.createWriteStream(tmp)
+      );
+      await fsp.rename(tmp, cachePath);
+      const st = await good();
+      if (st) romGzipFailed.delete(cachePath);
+      return st;
+    } catch (err) {
+      log("rom gzip failed", path.basename(abs), err && err.message);
+      romGzipFailed.set(cachePath, Date.now());
+      try { await fsp.unlink(tmp); } catch {}
+      return null;
+    }
+  });
+  // 无论成功失败都让链条继续；看门狗（tracked）只负责清理 single-flight 表。
+  romGzipChain = job.then(() => {}, () => {});
+  const tracked = job.then(
+    (v) => { romGzipJobs.delete(cachePath); return v; },
+    (e) => { romGzipJobs.delete(cachePath); throw e; }
+  );
+  romGzipJobs.set(cachePath, tracked);
+  return tracked;
+}
+
+/**
+ * 选择当前请求应使用的 representation。HEAD 与 GET 必须调用同一个函数，
+ * 这样 HEAD 先触发压缩、GET 随后直接命中，两者口径一致。
+ */
+async function resolveRomRepresentation(req, abs, stat) {
+  const baseVersion = romVersionOf(stat);
+  const base = {
+    kind: "identity",
+    file: abs,
+    sourceStat: stat,
+    version: baseVersion,
+    etag: etagBase(baseVersion),
+    contentEncoding: null,
+    length: stat.size,
+    decodedLength: stat.size,
+  };
+  if (!acceptsGzip(req) || !isGzipEligible(req, abs, stat)) return base;
+  const cachePath = gzipCachePath(abs, baseVersion);
+  const gzStat = await ensureGzipFile(abs, cachePath);
+  if (!gzStat) return base;
+  return {
+    kind: "gzip",
+    file: cachePath,
+    sourceStat: stat,
+    version: baseVersion,
+    etag: etagGzip(base.etag),
+    contentEncoding: "gzip",
+    length: gzStat.size,
+    decodedLength: stat.size,
+  };
+}
+
+function ifNoneMatch(req, etag) {
+  const inm = req.headers["if-none-match"];
+  if (!inm) return false;
+  return String(inm)
+    .split(",")
+    .map((s) => s.trim().replace(/^W\//, ""))
+    .some((tag) => tag === "*" || tag === etag);
+}
+
+/** 发送 gzip 变体（GET/HEAD 共用，304 也带 Vary）。 */
+function sendGzipRom(req, res, rep, sourceAbs, filename, cacheControl) {
+  const src = rep.sourceStat;
+  const ext = path.extname(sourceAbs).toLowerCase();
+  const type = MIME[ext] || "application/octet-stream";
+  const headers = {
+    "Content-Type": type,
+    "Content-Encoding": "gzip",
+    Vary: "Accept-Encoding",
+    "Content-Length": rep.length,
+    "Cache-Control": cacheControl,
+    ETag: rep.etag,
+    "Last-Modified": src.mtime.toUTCString(),
+    "X-Retro-Build": BUILD_ID,
+    "X-Retro-Rom-Size": String(rep.decodedLength),
+    "Content-Disposition": `inline; filename*=UTF-8''${filename}`,
+    "Accept-Ranges": "none",
+  };
+  if (ifNoneMatch(req, rep.etag)) {
+    const h304 = Object.assign({}, headers);
+    delete h304["Content-Length"];
+    delete h304["Content-Encoding"];
+    delete h304["Accept-Ranges"];
+    res.writeHead(304, h304);
+    return res.end();
+  }
+  res.writeHead(200, headers);
+  if (req.method === "HEAD") return res.end();
+  const stream = fs.createReadStream(rep.file);
+  stream.on("error", (err) => {
+    log("rom gzip stream error", err && err.message);
+    try { res.destroy(err); } catch {}
+  });
+  return stream.pipe(res);
+}
+
+/**
+ * 预压缩缓存清理：启动后 best-effort 跑一次，不阻塞监听。
+ * 规则：先删 30 天未访问的文件；若总量仍超过 2GB，再按 mtime 从旧到新删。
+ * 失败不影响服务（缓存本来就可再生）。
+ */
+async function sweepRomGzipCache() {
+  const maxAgeMs = 30 * 24 * 3600 * 1000;
+  const maxTotal = 2 * 1024 * 1024 * 1024;
+  let names = [];
+  try {
+    names = await fsp.readdir(ROM_GZIP_CACHE_DIR);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  const rows = [];
+  let total = 0;
+  for (const name of names) {
+    if (!name.endsWith(".gz")) continue;
+    const abs = path.join(ROM_GZIP_CACHE_DIR, name);
+    try {
+      const st = await fsp.stat(abs);
+      if (!st.isFile()) continue;
+      if (now - st.mtimeMs > maxAgeMs) {
+        await fsp.unlink(abs).catch(() => {});
+        continue;
+      }
+      rows.push({ abs, size: st.size, mtime: st.mtimeMs });
+      total += st.size;
+    } catch {}
+  }
+  if (total > maxTotal) {
+    rows.sort((a, b) => a.mtime - b.mtime);
+    for (const row of rows) {
+      if (total <= maxTotal) break;
+      await fsp.unlink(row.abs).catch(() => {});
+      total -= row.size;
+    }
+  }
 }
 
 function sanitizeId(v) {
@@ -472,12 +734,15 @@ async function sendFile(req, res, abs, stat, cacheControl, extraHeaders) {
       if (!Number.isNaN(since) && Math.floor(stat.mtimeMs / 1000) * 1000 <= since) notModified = true;
     }
     if (notModified) {
-      res.writeHead(304, {
-        ETag: etag,
-        "Last-Modified": lastModified,
-        "Cache-Control": cc,
-        "X-Retro-Build": BUILD_ID,
-      });
+      const h304 = Object.assign({}, headers);
+      delete h304["Content-Length"];
+      delete h304["Content-Type"];
+      delete h304["Accept-Ranges"];
+      h304.ETag = etag;
+      h304["Last-Modified"] = lastModified;
+      h304["Cache-Control"] = cc;
+      h304["X-Retro-Build"] = BUILD_ID;
+      res.writeHead(304, h304);
       return res.end();
     }
   }
@@ -497,7 +762,15 @@ async function sendFile(req, res, abs, stat, cacheControl, extraHeaders) {
       if (start === null) start = 0;
       if (end === null || end >= stat.size) end = stat.size - 1;
       if (start > end || start >= stat.size) {
-        res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+        const h416 = {
+          "Content-Range": `bytes */${stat.size}`,
+          ETag: etag,
+          "Last-Modified": lastModified,
+          "Cache-Control": cc,
+          "X-Retro-Build": BUILD_ID,
+        };
+        if (headers.Vary) h416.Vary = headers.Vary;
+        res.writeHead(416, h416);
         return res.end();
       }
       headers["Content-Range"] = `bytes ${start}-${end}/${stat.size}`;
@@ -627,9 +900,7 @@ route("GET", "/api/games/:id", async (req, res, params) => {
   // 公式必须与 /api/games/:id/rom 的 ETag 一致（size-mtime，均十六进制）。
   const romAbs = romPathOf(game);
   const romStat = romAbs ? await fsp.stat(romAbs).catch(() => null) : null;
-  const romVersion = romStat && romStat.isFile()
-    ? `${romStat.size.toString(16)}-${Math.floor(romStat.mtimeMs).toString(16)}`
-    : "";
+  const romVersion = romStat && romStat.isFile() ? romVersionOf(romStat) : "";
   sendJSON(res, 200, {
     game: Object.assign(publicGame(game), { romVersion }),
     system: sys,
@@ -648,25 +919,31 @@ route("GET", "/api/games/:id/rom", async (req, res, params) => {
   // ROM 体积大（GBA 常见 8–16 MB），飞牛中继带宽只有 2 Mbps 时首次加载要
   // 半分钟以上。这里给 ROM 加 ETag + 强制重验证：浏览器把文件缓存住，
   // 之后每次打开只发一个很小的条件请求，未改动就返回 304，几乎不耗流量。
-  const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const baseVersion = romVersionOf(stat);
   // 前端把 `<gameId>-<romVersion>` 拼进 query。版本与当前文件一致时说明这个
   // URL 的响应内容永不变化，可以交给浏览器长期缓存（配合 EJS 的 IndexedDB
   // 缓存做第二层兜底）；否则保持强制重验证。网关前缀剥离只改 pathname，
   // query 会保留，所以这里直接从 req.url 取 v。
+  // 注意：比较必须用不带 `-gz` 的 baseVersion，否则 gzip 变体会把 immutable
+  // 判断打回 must-revalidate，白白丢掉浏览器缓存。
   let romQueryVersion = "";
   try {
     romQueryVersion = new URL(req.url, "http://localhost").searchParams.get("v") || "";
   } catch {}
-  const cacheControl = romQueryVersion.endsWith("-" + etag.slice(1, -1))
+  const cacheControl = romQueryVersion.endsWith("-" + baseVersion)
     ? "private, max-age=31536000, immutable"
     : "private, max-age=0, must-revalidate";
-  if (req.headers["if-none-match"] === etag) {
-    res.writeHead(304, { ETag: etag, "Cache-Control": cacheControl });
-    return res.end();
+  // HEAD/GET 走同一个 representation 选择函数，保证 EJS 回退路径的
+  // content-length 判断口径一致；gzip 不可用/未协商时自动回退 identity。
+  const rep = await resolveRomRepresentation(req, abs, stat);
+  if (rep.kind === "gzip") {
+    return sendGzipRom(req, res, rep, abs, filename, cacheControl);
   }
   return sendFile(req, res, abs, stat, cacheControl, {
     "Content-Disposition": `inline; filename*=UTF-8''${filename}`,
-    ETag: etag,
+    ETag: rep.etag,
+    Vary: "Accept-Encoding",
+    "X-Retro-Rom-Size": String(stat.size),
   });
 });
 
@@ -1172,6 +1449,12 @@ function start() {
     }
     log(`build=${BUILD_ID} version=${APP_VERSION}`);
     log(`www=${WWW_DIR} data=${DATA_DIR} saves=${SAVE_DIR} roms=${ROM_DIRS.join(",")}`);
+    if (ROM_GZIP_ENABLED) {
+      log(`rom-gzip=on level=${ROM_GZIP_LEVEL} dir=${ROM_GZIP_CACHE_DIR}`);
+      sweepRomGzipCache().catch((e) => log("rom gzip sweep failed", e && e.message));
+    } else {
+      log("rom-gzip=off (RETROTOYS_ROM_GZIP=0)");
+    }
   })().catch((e) => {
     log("startup failed", e);
     process.exit(1);
