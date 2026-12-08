@@ -1,7 +1,7 @@
 # RetroToys · 构建与本地调试
 
 > 适用版本：1.0.0
-> 最后更新：2026-12-04
+> 最后更新：2026-12-08
 > 相关脚本：[`tools/build-www.sh`](../tools/build-www.sh)、[`tools/package.sh`](../tools/package.sh)
 
 ---
@@ -109,6 +109,24 @@ tools/package.sh
 两个文件存在时脚本会自动传 `--key` / `--cert`；缺少时退回 `fnpack build`（等价于不签名）。`.secrets/` 已在 `.gitignore` 中，**不要提交**。外部开发者请使用自己的证书（`fnpack cert` 导入）或先用 `--nosign` 验证。
 
 > 打包前请确认 `app/www/emulatorjs/loader.js` 与核心 `.data` 已就位，否则脚本会直接报错退出。
+
+### 3.3 两种产物：本地安装包 vs 商店上传包
+
+同一份源码需要产出两个 fpk，差别只在 `manifest` 的 `install_dep_apps` 一行：
+
+| 用途 | `install_dep_apps` | 命名 / 去向 |
+|---|---|---|
+| **本地设备安装 / 复测** | **删除该行**（不声明 `nodejs_v24` 依赖） | `com.kris.retrotoys-<version>-install.fpk`，留在构建目录用于安装 |
+| **上传商店 / 归档** | 保留 `install_dep_apps = nodejs_v24` | `com.kris.retrotoys-<version>.fpk`，复制到 `/vol1/1000/Downloads/` |
+
+约定（1.1.4-2 起执行）：
+
+1. `tools/package.sh` 的默认产物是**带依赖版本**（`manifest` 保持 `install_dep_apps = nodejs_v24`），也就是商店上传用的完整包。
+2. 本地安装/复测**一律使用不带 node24 依赖的版本**：复制一份 `manifest`，删掉 `install_dep_apps = nodejs_v24` 这一行，再打包并在文件名后加 `-install`。例如 1.1.4-2 的安装包就是这样得到的 `com.kris.retrotoys-1.1.4-2-install.fpk`。
+3. `/vol1/1000/Downloads/` 里只放**带依赖版本**（第 1 步的完整包），供商店上传；不要用 `-install` 包代替。
+4. 两种包必须来自同一份源码、同一个版本号；不要为了生成安装包去改仓库里的 `manifest`，只在临时副本上删行。
+
+> 判断方法：`fnpack` 解包或直接查看 fpk 内的 `manifest`，本地安装包不应出现 `install_dep_apps` 行，商店包必须保留 `install_dep_apps = nodejs_v24`。
 
 ---
 

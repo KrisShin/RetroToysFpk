@@ -5,6 +5,13 @@
 # 用法：
 #   tools/package.sh --nosign          # 本地调试包
 #   tools/package.sh                   # 使用已导入证书签名
+#
+# 产物约定（详见 docs/03-build.md §3.3）：
+#   - 本脚本默认产物保留 manifest 里的 install_dep_apps=nodejs_v24，
+#     是复制到 /vol1/1000/Downloads/ 用于商店上传的完整包；
+#   - 本地设备安装/复测使用「无 node24 依赖版本」：在临时 manifest 副本里
+#     删掉 install_dep_apps=nodejs_v24 再打包，文件名带 -install 后缀。
+#   两种包必须来自同一份源码与版本号，不要直接改仓库里的 manifest。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
