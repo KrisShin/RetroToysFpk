@@ -1,5 +1,5 @@
 appname               = com.kris.retrotoys
-version               = 1.1.5-1
+version               = 1.1.5-2
 display_name          = RetroToys - 复古游戏模拟器
 desc                  = 完全开源免费的飞牛复古游戏站：ROM 放 NAS 共享目录，浏览器打开即玩，存档按账号隔离。24 种轻量机型，完全离线无遥测。源码：https://github.com/KrisShin/RetroToysFpk
 platform              = all
@@ -19,4 +19,4 @@ desktop_applaunchname = com.kris.retrotoys.Application
 
 disable_authorization_path = false
 
-changelog             = • 新增持久化存储申请实验（低成本尝试，诊断可观测；不宣称根治杀后台丢缓存）<br/>• 支持扫描多个挂载 ROM 目录（共享目录 com.kris.retrotoys/roms 自动扫描，可追加 RETRO_ROM_DIRS）<br/>• 修复二次进入游戏报网络错误（缓存命中直传字节给模拟器，绕开 blob: URL 链路），补运行时诊断埋点<br/>• 诊断日志入口收进「高级设置」二级菜单，不再常驻侧栏<br/>• 修复下载进度百分比失真（按真实字节补 100%），进度/toast/错误提示分区不再互相覆盖<br/>• 诊断日志支持保存到 NAS 并导入<br/>• 修复 gzip 压缩后 ROM 下载进度百分比失真（50% 左右就进游戏）<br/>• 完全开源免费（GPLv3），源码：https://github.com/KrisShin/RetroToysFpk<br/>• ROM 传输启用 gzip 压缩（默认开、可回滚），减少 NAS→手机流量<br/>• 新增后台预取：首页/玩时按候选清单提前缓存 ROM，支持总开关与仅 Wi-Fi<br/>• 本机缓存加 LRU 淘汰（按账号隔离、上限 96MB），单文件游玩 64MB／预取 32MB<br/>• 新增「最近游玩」按次数分桶排序并在服务端合并 plays，存档仍按账号隔离<br/>• 新增本地诊断（默认关闭、可导出），修复预取关闭中断与移动端控件不可达<br/>• 修复首次进游戏读档从头开始、全屏输入提示、下滑误退出全屏、布局拖拽不跟手<br/>• 存档改为原子写入，载入失败自动重试，手动读档前自动备份可撤销
+changelog             = • gzip 压缩产物落共享目录（重装 fpk 不再重压），压缩级别 6→9<br/>• 支持在应用中心「授权目录」添加 ROM 目录（重启应用生效），所有账号共用一个库<br/>• 新增持久化存储申请实验（低成本尝试，诊断可观测；不宣称根治杀后台丢缓存）<br/>• 支持扫描多个挂载 ROM 目录（共享目录 com.kris.retrotoys/roms 自动扫描，可追加 RETRO_ROM_DIRS）<br/>• 修复二次进入游戏报网络错误（缓存命中直传字节给模拟器，绕开 blob: URL 链路），补运行时诊断埋点<br/>• 诊断日志入口收进「高级设置」二级菜单，不再常驻侧栏<br/>• 修复下载进度百分比失真（按真实字节补 100%），进度/toast/错误提示分区不再互相覆盖<br/>• 诊断日志支持保存到 NAS 并导入<br/>• 修复 gzip 压缩后 ROM 下载进度百分比失真（50% 左右就进游戏）<br/>• 完全开源免费（GPLv3），源码：https://github.com/KrisShin/RetroToysFpk<br/>• ROM 传输启用 gzip 压缩（默认开、可回滚），减少 NAS→手机流量<br/>• 新增后台预取：首页/玩时按候选清单提前缓存 ROM，支持总开关与仅 Wi-Fi<br/>• 本机缓存加 LRU 淘汰（按账号隔离、上限 96MB），单文件游玩 64MB／预取 32MB<br/>• 新增「最近游玩」按次数分桶排序并在服务端合并 plays，存档仍按账号隔离<br/>• 新增本地诊断（默认关闭、可导出），修复预取关闭中断与移动端控件不可达<br/>• 修复首次进游戏读档从头开始、全屏输入提示、下滑误退出全屏、布局拖拽不跟手<br/>• 存档改为原子写入，载入失败自动重试，手动读档前自动备份可撤销
