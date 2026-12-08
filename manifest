@@ -1,5 +1,5 @@
 appname               = com.kris.retrotoys
-version               = 1.1.4-2
+version               = 1.1.4-3
 display_name          = RetroToys - 复古游戏模拟器
 desc                  = 完全开源免费的飞牛复古游戏站：ROM 放 NAS 共享目录，浏览器打开即玩，存档按账号隔离。24 种轻量机型，完全离线无遥测。源码：https://github.com/KrisShin/RetroToysFpk
 platform              = all
@@ -19,4 +19,4 @@ desktop_applaunchname = com.kris.retrotoys.Application
 
 disable_authorization_path = true
 
-changelog             = • 修复 gzip 压缩后 ROM 下载进度百分比失真（50% 左右就进游戏）<br/>• 完全开源免费（GPLv3），源码：https://github.com/KrisShin/RetroToysFpk<br/>• ROM 传输启用 gzip 压缩（默认开、可回滚），减少 NAS→手机流量<br/>• 新增后台预取：首页/玩时按候选清单提前缓存 ROM，支持总开关与仅 Wi-Fi<br/>• 本机缓存加 LRU 淘汰（按账号隔离、上限 96MB），单文件游玩 64MB／预取 32MB<br/>• 新增「最近游玩」按次数分桶排序并在服务端合并 plays，存档仍按账号隔离<br/>• 新增本地诊断（默认关闭、可导出），修复预取关闭中断与移动端控件不可达<br/>• 修复首次进游戏读档从头开始、全屏输入提示、下滑误退出全屏、布局拖拽不跟手<br/>• 存档改为原子写入，载入失败自动重试，手动读档前自动备份可撤销
+changelog             = • 修复二次进入游戏报网络错误（本地缓存坏记录自动校验并自愈）<br/>• 诊断日志支持保存到 NAS 并导入<br/>• 修复 gzip 压缩后 ROM 下载进度百分比失真（50% 左右就进游戏）<br/>• 完全开源免费（GPLv3），源码：https://github.com/KrisShin/RetroToysFpk<br/>• ROM 传输启用 gzip 压缩（默认开、可回滚），减少 NAS→手机流量<br/>• 新增后台预取：首页/玩时按候选清单提前缓存 ROM，支持总开关与仅 Wi-Fi<br/>• 本机缓存加 LRU 淘汰（按账号隔离、上限 96MB），单文件游玩 64MB／预取 32MB<br/>• 新增「最近游玩」按次数分桶排序并在服务端合并 plays，存档仍按账号隔离<br/>• 新增本地诊断（默认关闭、可导出），修复预取关闭中断与移动端控件不可达<br/>• 修复首次进游戏读档从头开始、全屏输入提示、下滑误退出全屏、布局拖拽不跟手<br/>• 存档改为原子写入，载入失败自动重试，手动读档前自动备份可撤销
