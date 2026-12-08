@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>游玩 · RetroToys</title>
+<link rel="icon" href="favicon.png" type="image/png" />
+<link rel="stylesheet" href="css/style.css" />
+<link rel="stylesheet" href="css/play.css" />
+</head>
+<body class="play-body">
+<div class="play-shell">
+  <header class="play-head">
+    <button id="back" class="btn ghost" title="返回游戏库">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>返回</span>
+    </button>
+    <div class="play-title">
+      <h1 id="game-name">加载中…</h1>
+      <span id="game-sub"></span>
+    </div>
+    <div class="play-actions">
+      <select id="core-select" title="模拟器核心"></select>
+      <button id="save-state" class="btn ghost" title="保存即时存档">存档</button>
+      <button id="load-state" class="btn ghost" title="读取即时存档">读档</button>
+      <button id="pad-layout" class="btn ghost" title="调整虚拟手柄布局">布局</button>
+      <button id="fullscreen" class="btn ghost" title="全屏">全屏</button>
+    </div>
+  </header>
+
+  <div class="play-stage">
+    <div id="game" class="emu-host"></div>
+    <div id="stage-msg" class="stage-msg" hidden></div>
+  </div>
+
+  <aside class="play-side">
+    <section>
+      <h3>存档</h3>
+      <div id="saves" class="saves"></div>
+    </section>
+    <section id="recovery-section" hidden>
+      <h3>误触恢复</h3>
+      <div class="save-row">
+        <span class="slot">读档前备份</span>
+        <span class="time" id="recovery-time"></span>
+        <button id="recovery-restore" type="button" title="恢复到误触读档前的进度">恢复</button>
+      </div>
+    </section>
+    <section>
+      <h3>说明</h3>
+      <ul class="help">
+        <li>键盘：方向键 / WASD 移动，Z、X 为主副键，A、S 为连发，Enter 开始。</li>
+        <li>支持手柄：接入后按任意键即可识别。</li>
+        <li>即时存档保存在 NAS 上，换设备也能接着玩。</li>
+      </ul>
+    </section>
+  </aside>
+</div>
+
+<script src="js/prefs.js"></script>
+<script src="js/play.js"></script>
+</body>
+</html>
