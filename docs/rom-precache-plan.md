@@ -104,3 +104,17 @@
 ## 8. 执行方式
 
 方案定稿后：异步调 Claude 基于本文件规划详细步骤 → 按步骤用目标模式依次实现。打包时主版本 `1.1.4`，后缀 `-N` 是内部批次号，每实际打包一次递增一次，具体批次包含哪些改动由当时打包内容决定。
+
+## 9. 实现状态（2026-12-08）
+
+三个阶段均已在分支 `feat/rom-cache-1.1.4` 完成并提交；本文件原有决策内容未改动。
+
+| 阶段 | 提交 | 状态 | 回滚开关 |
+| --- | --- | --- | --- |
+| 一：ROM gzip 传输、LRU 修复、本地诊断 | `5c81710`、`2ebea57` | 已完成 | 环境变量 `RETROTOYS_ROM_GZIP=0` 关闭 gzip；诊断默认关闭，在首页 `.sidebar-foot` 手动开启 |
+| 二：共享 `rom-cache.js`、后台预取 | `785d56f`、`1ee42ec` | 已完成 | localStorage `retrotoys.romPrefetch=off` 关闭预取；`retrotoys.romCache=off` 关闭 ROM 缓存（预取随之停止） |
+| 三：最近游玩 `plays`、分桶预取、服务端合并 | `afd0f53` | 已完成 | 新增字段均为纯 JSON；回滚到旧版会剥掉 `plays`/`recentGamesRemoved`，最近游玩仍可使用 |
+
+实现口径补充：按老大拍板，阶段二单文件预取上限统一为 **32MB**（不以 §7 中 64MB 分档为准），会话总量上限仍为 96MB；已压缩格式跳过，Range 请求强制 identity。
+
+实现细节、验证记录与已知限制见 `docs/rom-cache-implementation-report.md`。本阶段未打包、未改 `manifest` / `app/ui/config` 版本号。
