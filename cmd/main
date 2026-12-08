@@ -16,12 +16,43 @@ PID_FILE="${TRIM_PKGVAR}/app.pid"
 export PATH="/var/apps/nodejs_v24/target/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
 NODE_BIN="$(command -v node 2>/dev/null || true)"
 
-# 共享目录：第一个是 ROM，第二个是存档；都提供 /var/apps/<app>/share 软链兜底
+# 共享目录：TRIM_DATA_SHARE_PATHS 是 config/resource 声明、由飞牛安装时创建并授权的数据共享目录，
+# 多个路径以 ":" 分隔；第一个是 ROM、第二个是存档（SAVE_DIR 必须保持不变，用户存档在此）。
+# 都提供 /var/apps/<app>/share 软链兜底。
 IFS=':' read -r -a SHARES <<< "${TRIM_DATA_SHARE_PATHS:-}"
 ROM_DIR="${SHARES[0]:-}"
 SAVE_DIR="${SHARES[1]:-}"
 [ -n "${ROM_DIR}" ] || ROM_DIR="${TRIM_APPDEST}/../share/roms"
 [ -n "${SAVE_DIR}" ] || SAVE_DIR="${TRIM_APPDEST}/../share/saves"
+
+# 1.1.5：ROM 根目录列表。SHARES[0] 与 RETRO_ROM_DIRS（冒号分隔）合并，
+# 传给 server.js 的 ROM_DIRS 按 path.delimiter 拆分，支持扫描多个用户挂载/共享目录。
+# SHARES[1] 仅作存档目录，绝不加入 ROM 扫描，避免存档被识别为 ROM。
+ROM_DIRS="${ROM_DIR}"
+if [ -n "${RETRO_ROM_DIRS:-}" ]; then
+    # 逐段去空，兼容首尾/连续冒号；重复目录去重，保持声明顺序。
+    extra=""
+    old_ifs="${IFS}"
+    IFS=':'
+    for part in ${RETRO_ROM_DIRS}; do
+        [ -n "${part}" ] || continue
+        case ":${ROM_DIRS}:" in
+            *":${part}:"*) continue ;;
+        esac
+        case ":${extra}:" in
+            *":${part}:"*) continue ;;
+        esac
+        if [ -n "${extra}" ]; then
+            extra="${extra}:${part}"
+        else
+            extra="${part}"
+        fi
+    done
+    IFS="${old_ifs}"
+    if [ -n "${extra}" ]; then
+        ROM_DIRS="${ROM_DIRS}:${extra}"
+    fi
+fi
 
 log_msg() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
@@ -129,8 +160,23 @@ start_process() {
     cleanup_socket
 
     log_msg "Starting RetroToys ..."
-    log_msg "env: TRIM_APPDEST=${TRIM_APPDEST:-} TRIM_PKGVAR=${TRIM_PKGVAR:-} TRIM_DATA_SHARE_PATHS=${TRIM_DATA_SHARE_PATHS:-<unset>}"
+    log_msg "env: TRIM_APPDEST=${TRIM_APPDEST:-} TRIM_PKGVAR=${TRIM_PKGVAR:-} TRIM_DATA_SHARE_PATHS=${TRIM_DATA_SHARE_PATHS:-<unset>} RETRO_ROM_DIRS=${RETRO_ROM_DIRS:-<unset>}"
     log_msg "links: rom=${ROM_DIR} saves=${SAVE_DIR} data=${DATA_DIR} www=${WWW_DIR}"
+    # 1.1.5：打印每个 ROM 根目录及用途，便于确认用户挂载目录是否被扫描。
+    old_ifs="${IFS}"
+    IFS=':'
+    idx=0
+    for romroot in ${ROM_DIRS}; do
+        [ -n "${romroot}" ] || continue
+        idx=$((idx + 1))
+        if [ "${idx}" -eq 1 ]; then
+            log_msg "rom-root[${idx}]=${romroot} (from TRIM_DATA_SHARE_PATHS[0] / 默认共享目录)"
+        else
+            log_msg "rom-root[${idx}]=${romroot} (from RETRO_ROM_DIRS 追加挂载目录)"
+        fi
+    done
+    IFS="${old_ifs}"
+    log_msg "saves-root=${SAVE_DIR} (from TRIM_DATA_SHARE_PATHS[1]，仅存档，不参与 ROM 扫描)"
     log_msg "runtime: node=${NODE_BIN} ($("${NODE_BIN}" --version 2>/dev/null || echo unknown)) uid=$(id -u) socket=${SOCKET_PATH} gateway=${GATEWAY_PREFIX}"
 
     (
@@ -139,7 +185,7 @@ start_process() {
             NODE_ENV=production \
             SOCKET_PATH="${SOCKET_PATH}" \
             GATEWAY_PREFIX="${GATEWAY_PREFIX}" \
-            RETRO_ROM_DIRS="${ROM_DIR}" \
+            RETRO_ROM_DIRS="${ROM_DIRS}" \
             RETRO_SAVE_DIR="${SAVE_DIR}" \
             RETRO_DATA_DIR="${DATA_DIR}" \
             RETRO_WWW_DIR="${WWW_DIR}" \

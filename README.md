@@ -41,9 +41,11 @@
 
 ## 使用
 
-1. 安装 `com.kris.retrotoys.fpk` 后，在文件管理器中找到共享目录 `com.kris.retrotoys/roms`，把 ROM 按机型放进子目录（如 `nes/`、`gba/`、`arcade/`）。
+1. 安装 `com.kris.retrotoys.fpk` 后，在文件管理器中找到共享目录 `com.kris.retrotoys/roms`，把 ROM 按机型放进子目录（如 `nes/`、`gba/`、`arcade/`）。**不需要把 ROM 复制到应用自身目录**；安装时飞牛会自动创建并授权该共享目录，应用启动时直接扫描它。
 2. 打开飞牛桌面上的 **RetroToys** 图标，点击右上角「扫描」。
 3. 选择游戏即可游玩。存档写入共享目录 `com.kris.retrotoys/saves/{用户ID}/`，不同飞牛账号互相隔离。
+
+> 关于「挂载目录」：飞牛 fpk 的 `TRIM_DATA_SHARE_PATHS` 是应用包 `config/resource` 声明、安装时由系统创建并授权的数据共享目录列表（冒号分隔），**不是**用户在「应用设置」里随意改绑的路径。本应用按顺序把第一个共享目录当作 ROM 根目录、第二个当作存档目录；用户把 ROM 放入 `com.kris.retrotoys/roms` 即可被自动扫描，不应改动存档目录。若确有额外 ROM 挂载目录，可由部署者在 environment 追加 `RETRO_ROM_DIRS`（多个路径用冒号分隔），启动脚本会与默认 ROM 目录合并后全部扫描；`info.log` 会逐条打印每个 ROM 根目录及用途。
 
 BIOS 由管理员在应用内上传到 `${TRIM_PKGVAR}/bios/<system>/`，按必需程度分两类：
 

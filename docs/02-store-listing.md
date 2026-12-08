@@ -31,7 +31,7 @@ RetroToys 是完全开源免费的飞牛 NAS 复古游戏站（GPLv3，源码：
 **主要功能**
 
 - 24 种轻量机型：FC/NES、SFC/SNES、GB/GBC/GBA、MD/32X/Master System/Game Gear/Mega CD、街机（CPS1/CPS2/FBNeo）、PC Engine、Neo Geo Pocket、WonderSwan、Atari 2600/5200/7800/Lynx、Virtual Boy、ColecoVision、Amiga、C64、CPC、ZX Spectrum。
-- ROM 放共享目录 `com.kris.retrotoys/roms`，按机型分子目录，应用内一键扫描、搜索、排序、收藏。
+- ROM 放飞牛安装时自动创建并授权的共享目录 `com.kris.retrotoys/roms`（在文件管理器中可见，按机型分子目录），应用内一键扫描、搜索、排序、收藏；不需要复制到应用自身目录。其他已授权挂载目录可通过 `RETRO_ROM_DIRS` 追加。
 - 存档按飞牛账号隔离，存在 `com.kris.retrotoys/saves/{用户ID}/`；SRAM 自动存档 + 5 个即时存档位，手动读档前自动备份，可撤销恢复。
 - 支持桌面窗口、浏览器与飞牛手机 App；适配手柄与触摸虚拟按键，布局可拖拽调整。
 - 完全离线：核心仅保留 WebGL2 变体，整包约 35 MB，不依赖外网。
@@ -74,7 +74,7 @@ PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型不在�
 ## 7. 审核说明（提交给审核员）
 
 1. 安装后确认依赖 `nodejs_v24` 已自动安装。
-2. 在文件管理器打开共享目录 `com.kris.retrotoys/roms`，放入一个自备的测试 ROM（如 `nes/` 下的 `.nes` 文件）。
+2. 在文件管理器打开共享目录 `com.kris.retrotoys/roms`（安装时自动创建、已授权，无需复制到应用目录），放入一个自备的测试 ROM（如 `nes/` 下的 `.nes` 文件）。
 3. 打开桌面图标 RetroToys，点击右上角「扫描」，游戏出现在列表中。
 4. 点击游戏进入播放页，确认画面与声音正常；使用工具栏保存 / 读取即时存档。
 5. 换另一个飞牛账号登录，确认看不到上一个账号的存档。
@@ -83,6 +83,7 @@ PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型不在�
 技术说明：
 
 - 后端为 Node.js 零依赖服务，仅监听 `${TRIM_APPDEST}/app.sock`，由飞牛统一网关转发 `/app/com-kris-retrotoys`。
+- ROM 根目录：飞牛安装时按 `config/resource` 创建并授权的共享目录列表 `TRIM_DATA_SHARE_PATHS`（冒号分隔），第 1 个为 ROM、第 2 个为存档；`RETRO_ROM_DIRS` 可追加更多 ROM 根目录，应用启动日志（`info.log`）会逐条打印每个目录及用途。
 - 用户身份只读取网关注入的 `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin`，不信任客户端参数。
 - 无 ROM、BIOS、游戏封面随包分发；应用不提供任何下载源。
 

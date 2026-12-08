@@ -35,6 +35,12 @@ const ROM_DIRS = (process.env.RETRO_ROM_DIRS || path.join(__dirname, "..", "..",
   .filter(Boolean)
   .map((p) => path.resolve(p));
 
+// 1.1.5：逐个打印 ROM 根目录及其来源，便于确认用户挂载目录是否被扫描。
+// 不记录 URL/token，路径是本 NAS 上的本地目录。
+ROM_DIRS.forEach((root, i) => {
+  console.log(new Date().toISOString(), `rom-root[${i + 1}]=${root}`);
+});
+
 const APP_VERSION = process.env.TRIM_APPVER || "dev";
 
 // ---------------------------------------------------------------- ROM gzip
