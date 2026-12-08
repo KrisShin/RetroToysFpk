@@ -479,6 +479,7 @@
     if (!res.ok) throw new Error("HTTP " + res.status);
     var wireLength = Number(res.headers.get("content-length")) || 0;
     var decodedLength = Number(res.headers.get("x-retro-rom-size")) || 0;
+    diag("rom_fetch", { wireBytes: wireLength, decodedBytes: decodedLength });
     var limitLength = decodedLength || wireLength;
     if (limitLength > maxBytes) return { oversize: true, size: limitLength };
 
@@ -562,7 +563,18 @@
     }
 
     try {
-      var got = await fetchBlob(url, { signal: opts.signal, onProgress: opts.onProgress });
+      var got = await fetchBlob(url, {
+        signal: opts.signal,
+        onProgress: function (loaded, total, isDecoded) {
+          if (opts.onProgress) opts.onProgress(loaded, total, isDecoded);
+        },
+      });
+      // 下载完成埋点：日志停在 cache_read 之后时，用它区分「下载没完成」
+      // 与「下载完成但 EJS 阶段挂掉」。decodedBytes 只记数字。
+      diag("rom_download", {
+        size: got.size || 0,
+        decodedBytes: got.expectedSize || got.size || 0,
+      });
       if (got.oversize) {
         diag("cache_skip", { expectedKey: cacheKey, size: got.size, reason: "oversize" });
         if (opts.onStatus) opts.onStatus("ROM 较大，本次不缓存");

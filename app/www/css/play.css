@@ -144,11 +144,16 @@
   touch-action: manipulation;
 }
 
-/* 未点击启动前的说明（启动后由 play.js 移除） */
+/*
+ * 未点击启动前的说明（启动后由 play.js 移除）。
+ * 放在舞台顶部居中：底部原本堆着 EJS 错误条 / toast / 虚拟手柄，
+ * 进度文字放底部会被覆盖，错层到顶部后三者互不遮挡。
+ */
 .start-hint {
   position: absolute;
   left: 50%;
-  bottom: 22px;
+  top: calc(10px + var(--safe-top));
+  bottom: auto;
   transform: translateX(-50%);
   z-index: 5;
   max-width: calc(100% - 24px);
@@ -162,14 +167,25 @@
   pointer-events: none;
 }
 
+/* 启动失败提示也错开底部，避免压住进度文字/toast。 */
 .stage-msg {
   position: absolute;
-  inset: auto 0 0 0;
-  padding: 10px 16px;
+  inset: 0 0 auto 0;
+  padding: calc(10px + var(--safe-top)) 16px 10px;
   background: rgba(180, 40, 20, .92);
   color: #fff;
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+/*
+ * EJS 自带的 .ejs_error_text 默认 bottom:10%（中文「网络错误」就在这里），
+ * 与底部虚拟手柄/提示同层。覆盖到舞台顶部下方，符合本次分区要求。
+ */
+#game .ejs_error_text {
+  top: calc(14px + var(--safe-top));
+  bottom: auto;
+  z-index: 1000;
 }
 
 .play-side {
@@ -244,7 +260,7 @@
     padding: 0 9px;
     font-size: 12px;
   }
-  .start-hint { bottom: 10px; }
+  .start-hint { top: calc(8px + var(--safe-top)); }
 }
 
 /*

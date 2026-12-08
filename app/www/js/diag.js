@@ -26,6 +26,9 @@
     "plays", "score", "favorite",
     // ROM 缓存命中校验（只记首尾 32 字节指纹，不含 URL/路径）
     "expectedSize", "expectedHead", "head", "expectedTail", "tail",
+    // EJS/运行时阶段调试（只记阶段名、短消息、字节数，不含 URL/路径）
+    "stage", "result", "status", "phase", "detail", "len", "byteLength",
+    "method", "wireBytes", "decodedBytes",
   ];
   var FIELD_SET = {};
   for (var i = 0; i < FIELD_KEYS.length; i++) FIELD_SET[FIELD_KEYS[i]] = true;

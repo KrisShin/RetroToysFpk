@@ -361,11 +361,17 @@ select {
 
 .loading { padding: 40px; text-align: center; color: var(--text-dim); font-size: 13px; }
 
+/*
+ * Toast 固定在视口右上角，和播放页底部的 ROM 进度文字 / EJS 错误条
+ * （都在 .play-stage 底部）分层，避免互相遮挡。
+ */
 .toast {
   position: fixed;
-  left: 50%;
-  bottom: 28px;
-  transform: translateX(-50%);
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  left: auto;
+  max-width: min(420px, calc(100vw - 32px));
+  transform: none;
   display: flex;
   align-items: center;
   gap: 10px;

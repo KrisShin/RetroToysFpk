@@ -2074,6 +2074,69 @@ function hideStartHint() {
   $("#start-hint")?.remove();
 }
 
+// ---------------------------------------------------------------- 运行时诊断
+// 故障日志里 cache_read(hit) 之后再无任何事件：prepare() 返回合法 blob 后，
+// 执行已经在 EJS 里。这里把 ROM 交付方式、对象 URL、EJS ready/start 以及
+// 致命错误补进同一份 RT_DIAG 诊断缓冲，定位「第二次进报网络错误」的真实断点。
+function installRuntimeDiagnostics() {
+  if (typeof window.RT_DIAG === "undefined" || !window.RT_DIAG.isEnabled()) return;
+  // 只保留短消息与阶段名，排除 URL / token / 路径。
+  const brief = (v) => String(v == null ? "" : v).slice(0, 120);
+  let lastFatal = "";
+  function fatal(phase, detail) {
+    if (lastFatal === phase + "|" + detail) return;
+    lastFatal = phase + "|" + detail;
+    window.RT_DIAG.log("ejs_fatal", { phase: brief(phase), detail: brief(detail), gameId });
+  }
+
+  // EJS 在 loader.js 里检查 typeof window.EJS_ready === "function"。
+  const prevReady = window.EJS_ready;
+  window.EJS_ready = function () {
+    window.RT_DIAG.log("ejs_ready", { gameId });
+    if (typeof prevReady === "function") return prevReady.apply(this, arguments);
+  };
+  const prevStart = window.EJS_onGameStart;
+  window.EJS_onGameStart = function () {
+    window.RT_DIAG.log("ejs_start", { gameId });
+    if (typeof prevStart === "function") return prevStart.apply(this, arguments);
+  };
+
+  window.addEventListener("error", (ev) => {
+    fatal("onerror", (ev && ev.message) || "script/resource error");
+  }, true);
+  window.addEventListener("unhandledrejection", (ev) => {
+    const r = ev && ev.reason;
+    fatal("unhandledrejection", (r && (r.message || String(r))) || "rejection");
+  });
+  const origError = console.error;
+  console.error = function () {
+    try {
+      const parts = [];
+      for (let i = 0; i < arguments.length; i++) {
+        parts.push(brief(arguments[i] && arguments[i].message ? arguments[i].message : arguments[i]));
+      }
+      fatal("console.error", parts.join(" "));
+    } catch {}
+    return origError.apply(console, arguments);
+  };
+
+  // EJS 的 startGameError 只写 .ejs_error_text，不发回调。MutationObserver
+  // 盯住它的文本变化，只要出现错误提示就立刻进诊断日志。
+  try {
+    const hook = () => {
+      const root = document.getElementById("game") || document.body;
+      const obs = new MutationObserver(() => {
+        const el = document.querySelector("#game .ejs_error_text");
+        if (el && el.innerText && el.innerText.trim()) fatal("ejs_error_text", el.innerText.trim());
+      });
+      obs.observe(root, { childList: true, subtree: true, characterData: true });
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", hook, { once: true });
+    } else hook();
+  } catch {}
+}
+
 // ---------------------------------------------------------------- 自动启动
 
 /*
@@ -2586,10 +2649,17 @@ async function boot() {
     api(`/api/games/${gameId}/rom`) +
     (romVersion ? `?v=${encodeURIComponent(gameId)}-${romVersion}` : "");
 
-  // 缓存优先：命中就直接用 blob: URL，EJS 不会发任何 ROM 网络请求；
+  // 缓存优先：命中后把 ROM 字节直接交给 EJS，不走 blob: URL。
+  // EmulatorJS 的 downloadRom() 对非 http(s) URL 会先 HEAD（空 headers）
+  // 再 fetch(blob:) 并 revokeObjectURL，然后拿 blob: 的随机 UUID 当键去查
+  // IndexedDB 缓存；最坏情况下（对象 URL 早被回收 / 缓存行复用）fetch 返回
+  // -1，直接显示「网络错误」——这正是第二次进才挂、且日志停在 cache_read
+  // 之后的形态。传 ArrayBuffer 时 EJS 的 toData() 会短路 HEAD/GET，彻底
+  // 避开对象 URL 与它自己的 ROM 缓存。
   // 未命中的首次下载在这里完成并写入 IndexedDB（进度显示在开始提示里）。
   let emuGameUrl = romApiUrl;
   let emuGameName = state.game.name;
+  let emuGameData = null;
   if (wantRomCache) {
     try {
       const cached = await RT_ROM_CACHE.prepare(state.game, romVersion, romApiUrl, {
@@ -2598,16 +2668,34 @@ async function boot() {
           setStartHint(formatRomCacheProgress(loaded, total, isDecoded));
         },
       });
+      // prepare() 结束即按实际缓存字节数补一帧「100%」：即使服务端
+      // 未给 X-Retro-Rom-Size，也让用户看到下载确实完成，而不是卡在 50%。
+      if (cached && cached.blob) setStartHint(formatRomCacheProgress(cached.blob.size, cached.blob.size, true));
       if (cached && cached.blob) {
-        emuGameUrl = URL.createObjectURL(cached.blob);
-        // blob: URL 下 EJS 用 EJS_gameName 当 ROM 文件名，必须补扩展名，
-        // 核心/压缩检测才能按 .nes/.zip/.iso 等正常识别。
+        if (window.RT_DIAG && window.RT_DIAG.isEnabled()) {
+          window.RT_DIAG.log("rom_handoff", {
+            phase: "arraybuffer",
+            result: "ok",
+            size: cached.blob.size,
+            gameId,
+          });
+        }
+        emuGameData = await cached.blob.arrayBuffer();
+        // 名字补扩展名：EJS 用 EJS_gameName 当 ROM 文件名做核心/压缩检测。
         if (state.game.ext) emuGameName = `${state.game.name}.${state.game.ext}`;
       } else if (!(cached && cached.oversize)) {
         setStartHint(START_HINT);
       }
     } catch (err) {
       console.warn("[rom-cache] 准备缓存失败，回退直连", err);
+      if (window.RT_DIAG && window.RT_DIAG.isEnabled()) {
+        window.RT_DIAG.log("rom_handoff", {
+          phase: "arraybuffer",
+          result: "fallback_url",
+          detail: String((err && err.message) || err).slice(0, 120),
+          gameId,
+        });
+      }
       setStartHint(START_HINT);
     }
   }
@@ -2616,7 +2704,7 @@ async function boot() {
   window.EJS_player = "#game";
   window.EJS_core = state.core;
   window.EJS_gameName = emuGameName;
-  window.EJS_gameUrl = emuGameUrl;
+  window.EJS_gameUrl = emuGameData || emuGameUrl;
   window.EJS_pathtodata = "emulatorjs/";
   window.EJS_language = "zh-CN";
   // 不用 EJS 自己的 startOnLoad：它在页面加载时就启动，既拿不到用户手势，
@@ -2668,6 +2756,8 @@ async function boot() {
   // http://局域网IP 下会被浏览器忽略，此时 EJS_threads=true 会直接报错。
   window.EJS_threads = false;
   if (biosUrl) window.EJS_biosUrl = biosUrl;
+
+  installRuntimeDiagnostics();
 
   // 往 EmulatorJS 右上角汉堡菜单里加一个「布局」入口。
   // 不能用 window.EJS_Buttons：buildButtonOptions 遇到默认按钮表里没有的
