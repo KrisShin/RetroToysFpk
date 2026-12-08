@@ -1,0 +1,743 @@
+/*
+ * RetroToys ROM 本地缓存 + 后台预取（共享模块）
+ *
+ * 首页 index.html 与游戏页 play.html 都加载本文件，统一使用
+ * window.RT_ROM_CACHE，避免两套缓存实现漂移。
+ *
+ * 约束：
+ *  - 零依赖、纯原生前端；IndexedDB 版本保持 1，不新增 store；
+ *  - 真实游玩读取命中刷新 at（LRU）；预取命中只 peek，不刷新 at；
+ *  - 预取单并发、可 abort、单文件 ≤32MB、单次总量 ≤96MB；
+ *  - 预取只在缓存有余量时写入，绝不淘汰真实游玩记录；
+ *  - 任何缓存/预取失败都不影响游戏启动，只记本地诊断。
+ */
+(function () {
+  "use strict";
+
+  var DB_NAME = "retrotoys-roms";
+  var STORE = "roms";
+  var MAX_FILE = 64 * 1024 * 1024;        // 单文件缓存上限（真实游玩）
+  var MAX_TOTAL = 512 * 1024 * 1024;      // 缓存总量上限
+  var MAX_ENTRIES = 24;                   // 缓存条目上限
+
+  // 预取上限（老大拍板：所有候选单文件统一 32MB，不再分层）
+  var PREFETCH_MAX = 10;
+  var PREFETCH_MAX_FILE = 32 * 1024 * 1024;
+  var PREFETCH_TOTAL_BUDGET = 96 * 1024 * 1024;
+  var PREFETCH_HOME_DELAY_MS = 5000;
+  var PREFETCH_PLAY_DELAY_MS = 10000;
+
+  var KILL_KEY = "retrotoys.romPrefetch";
+  var WIFI_KEY = "retrotoys.romPrefetchWifiOnly";
+  var RECENT_KEY = "retrotoys.recentGames";
+
+  function diag(type, data) {
+    try {
+      if (window.RT_DIAG) window.RT_DIAG.log(type, data);
+    } catch (e) {}
+  }
+
+  function enabled() {
+    try {
+      return localStorage.getItem("retrotoys.romCache") !== "off";
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function prefetchEnabled() {
+    if (!enabled()) return false;
+    try {
+      return localStorage.getItem(KILL_KEY) !== "off";
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function wifiOnly() {
+    try {
+      return localStorage.getItem(WIFI_KEY) === "on";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
+   * 网络判断。识别不到就不假装识别：
+   *  - saveData 永远不预取；
+   *  - 仅 Wi-Fi 时：有 type 只允许 wifi/ethernet；只有 effectiveType 时
+   *    跳过 slow-2g/2g/3g，4g 放行；两者都没有则跳过。
+   */
+  function networkAllowed() {
+    var conn = null;
+    try {
+      conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+    } catch (e) {}
+    if (conn && conn.saveData === true) return { ok: false, reason: "save_data" };
+    if (!wifiOnly()) return { ok: true, reason: "" };
+    if (!conn) return { ok: false, reason: "wifi_unknown" };
+    if (conn.type) {
+      var t = String(conn.type).toLowerCase();
+      return t === "wifi" || t === "ethernet"
+        ? { ok: true, reason: "" }
+        : { ok: false, reason: "wifi_type" };
+    }
+    if (conn.effectiveType) {
+      var et = String(conn.effectiveType).toLowerCase();
+      return et === "slow-2g" || et === "2g" || et === "3g"
+        ? { ok: false, reason: "slow_network" }
+        : { ok: true, reason: "" };
+    }
+    return { ok: false, reason: "wifi_unknown" };
+  }
+
+  function withTimeout(promise, ms, label) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { reject(new Error(label + " 超时")); }, ms);
+      Promise.resolve(promise).then(
+        function (v) { clearTimeout(timer); resolve(v); },
+        function (e) { clearTimeout(timer); reject(e); }
+      );
+    });
+  }
+
+  function idbOpen() {
+    return new Promise(function (resolve, reject) {
+      if (!window.indexedDB) {
+        reject(new Error("IndexedDB 不可用"));
+        return;
+      }
+      var req;
+      try {
+        req = indexedDB.open(DB_NAME, 1); // 版本必须保持 1，回滚旧版才打得开
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error || new Error("打开 IndexedDB 失败")); };
+      req.onblocked = function () { reject(new Error("IndexedDB 被其他页面占用")); };
+    });
+  }
+
+  function idbRequest(req) {
+    return new Promise(function (resolve, reject) {
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error || new Error("IndexedDB 请求失败")); };
+    });
+  }
+
+  function idbTxDone(tx) {
+    return new Promise(function (resolve, reject) {
+      tx.oncomplete = function () { resolve(); };
+      tx.onerror = function () { reject(tx.error || new Error("IndexedDB 事务失败")); };
+      tx.onabort = function () { reject(tx.error || new Error("IndexedDB 事务中止")); };
+    });
+  }
+
+  function key(id, version) {
+    return String(id) + "@" + String(version);
+  }
+
+  /** 读取缓存。touch=true 时刷新 at（真实游玩）；异常/无效记录返回 null。 */
+  async function readInternal(db, cacheKey, touch) {
+    var started = Date.now();
+    var rec = null;
+    try {
+      var tx = db.transaction(STORE, "readonly");
+      rec = await idbRequest(tx.objectStore(STORE).get(cacheKey));
+    } catch (err) {
+      diag("cache_read", { expectedKey: cacheKey, hit: false, error: String((err && err.message) || err) });
+      return null;
+    }
+    var valid = rec && rec.blob && typeof rec.blob.size === "number" && rec.blob.size > 0;
+    if (!valid) {
+      diag("cache_read", { expectedKey: cacheKey, hit: false, elapsedMs: Date.now() - started });
+      return null;
+    }
+    var touched = false;
+    if (touch) {
+      try {
+        var wtx = db.transaction(STORE, "readwrite");
+        var store = wtx.objectStore(STORE);
+        var req = store.get(cacheKey);
+        req.onsuccess = function () {
+          var cur = req.result;
+          if (cur && cur.blob && cur.blob.size > 0) {
+            try { store.put(Object.assign({}, cur, { at: Date.now() }), cacheKey); } catch (e) {}
+          }
+        };
+        await idbTxDone(wtx);
+        touched = true;
+      } catch (err) {
+        diag("write_error", { expectedKey: cacheKey, error: String((err && err.message) || err), source: "touch" });
+      }
+    }
+    diag("cache_read", {
+      expectedKey: cacheKey,
+      hit: true,
+      size: rec.blob.size,
+      at: Number(rec.at) || 0,
+      touched: touched,
+      elapsedMs: Date.now() - started,
+    });
+    return rec;
+  }
+
+  /** 逐 key 读取元数据，绝不 getAll()（避免一次性把 Blob 拉进内存）。 */
+  async function statsInternal(db) {
+    var keys = await idbRequest(
+      db.transaction(STORE, "readonly").objectStore(STORE).getAllKeys()
+    );
+    var rows = [];
+    var total = 0;
+    for (var i = 0; i < keys.length; i++) {
+      var rec = null;
+      try {
+        rec = await idbRequest(
+          db.transaction(STORE, "readonly").objectStore(STORE).get(keys[i])
+        );
+      } catch (e) {}
+      var size = Number(rec && rec.size) || Number(rec && rec.blob && rec.blob.size) || 0;
+      rows.push({ key: keys[i], size: size, at: Number(rec && rec.at) || 0 });
+      total += size;
+    }
+    return { rows: rows, total: total };
+  }
+
+  async function deleteKeys(db, keys) {
+    if (!keys.length) return;
+    var tx = db.transaction(STORE, "readwrite");
+    var store = tx.objectStore(STORE);
+    for (var i = 0; i < keys.length; i++) store.delete(keys[i]);
+    await idbTxDone(tx);
+  }
+
+  /** 真实游玩写入后的清理：同游戏旧版本先删，再按 at 淘汰到上限。 */
+  async function pruneInternal(db, keepKey, keepGameId) {
+    var before;
+    try {
+      before = await statsInternal(db);
+    } catch (err) {
+      diag("prune", { db: DB_NAME, error: String((err && err.message) || err), expectedKey: keepKey });
+      return;
+    }
+    var deleted = [];
+    var dropSet = {};
+    var prefix = String(keepGameId) + "@";
+    before.rows.forEach(function (row) {
+      if (row.key !== keepKey && typeof row.key === "string" && row.key.indexOf(prefix) === 0) {
+        deleted.push({ key: row.key, size: row.size, at: row.at, reason: "stale_version" });
+        dropSet[row.key] = true;
+      }
+    });
+
+    var rows = before.rows.filter(function (r) { return !dropSet[r.key]; });
+    rows.sort(function (a, b) { return a.at - b.at; });
+    var total = rows.reduce(function (sum, e) { return sum + e.size; }, 0);
+    var count = rows.length;
+    for (var i = 0; i < rows.length; i++) {
+      if (count <= MAX_ENTRIES && total <= MAX_TOTAL) break;
+      var e = rows[i];
+      if (e.key === keepKey) continue;
+      var reason = count > MAX_ENTRIES ? "max_entries" : "max_total";
+      deleted.push({ key: e.key, size: e.size, at: e.at, reason: reason });
+      dropSet[e.key] = true;
+      total -= e.size;
+      count--;
+    }
+
+    try {
+      await deleteKeys(db, Object.keys(dropSet));
+    } catch (err) {
+      diag("prune", { db: DB_NAME, error: String((err && err.message) || err), expectedKey: keepKey, deleted: deleted });
+      return;
+    }
+    diag("prune", {
+      db: DB_NAME,
+      before: before.rows.length,
+      after: count,
+      bytes: before.total,
+      expectedKey: keepKey,
+      deleted: deleted,
+    });
+  }
+
+  async function writeInternal(db, cacheKey, gameId, blob, opts) {
+    opts = opts || {};
+    var prefetch = opts.prefetch === true;
+    var tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).put(
+      {
+        gameId: gameId,
+        size: blob.size,
+        // 预取记录 at=0：一旦容量吃紧，优先淘汰没真正玩过的预取内容。
+        at: prefetch ? 0 : Date.now(),
+        source: prefetch ? "prefetch" : "play",
+        blob: blob,
+      },
+      cacheKey
+    );
+    await idbTxDone(tx);
+    if (!prefetch && opts.prune !== false) await pruneInternal(db, cacheKey, gameId);
+  }
+
+  /** 公开 stats：只返回数量/字节数，不暴露 Blob。 */
+  async function stats() {
+    var db = null;
+    try {
+      db = await withTimeout(idbOpen(), 4000, "IndexedDB");
+      var s = await statsInternal(db);
+      return { entries: s.rows.length, bytes: s.total };
+    } catch (err) {
+      diag("db_stats", { db: DB_NAME, error: String((err && err.message) || err) });
+      return null;
+    } finally {
+      try { if (db) db.close(); } catch (e) {}
+    }
+  }
+
+  async function read(cacheKey, opts) {
+    var db = null;
+    try {
+      db = await withTimeout(idbOpen(), 4000, "IndexedDB");
+      return await readInternal(db, cacheKey, !!(opts && opts.touch));
+    } catch (err) {
+      return null;
+    } finally {
+      try { if (db) db.close(); } catch (e) {}
+    }
+  }
+
+  function peek(cacheKey) {
+    return read(cacheKey, { touch: false });
+  }
+
+  /**
+   * 流式下载 ROM。gzip 时 Content-Length 是压缩长度、body 是解压后字节，
+   * 进度与上限优先用 X-Retro-Rom-Size（原始大小）。
+   */
+  async function fetchBlob(url, opts) {
+    opts = opts || {};
+    var res = await fetch(url, {
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: opts.signal,
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    var wireLength = Number(res.headers.get("content-length")) || 0;
+    var decodedLength = Number(res.headers.get("x-retro-rom-size")) || 0;
+    var limitLength = decodedLength || wireLength;
+    if (limitLength > MAX_FILE) return { oversize: true, size: limitLength };
+
+    if (!res.body || typeof res.body.getReader !== "function") {
+      var whole = await res.blob();
+      if (whole.size > MAX_FILE) return { oversize: true, size: whole.size };
+      if (!whole.size) throw new Error("ROM 为空");
+      return { blob: whole, size: whole.size };
+    }
+
+    var reader = res.body.getReader();
+    var chunks = [];
+    var loaded = 0;
+    var displayTotal = decodedLength || wireLength;
+    for (;;) {
+      var step = await reader.read();
+      if (step.done) break;
+      if (step.value && step.value.length) {
+        chunks.push(step.value);
+        loaded += step.value.length;
+      }
+      if (loaded > MAX_FILE) {
+        try { await reader.cancel(); } catch (e) {}
+        return { oversize: true, size: loaded };
+      }
+      if (opts.onProgress) opts.onProgress(loaded, displayTotal, !!decodedLength);
+    }
+    if (!loaded) throw new Error("ROM 为空");
+    return { blob: new Blob(chunks), size: loaded };
+  }
+
+  /**
+   * 真实游玩入口：缓存优先，未命中则下载并写入。
+   * 失败向上抛给调用方回退直连；AbortError 返回 null（预取复用时不报错）。
+   */
+  async function prepare(game, version, url, opts) {
+    opts = opts || {};
+    var cacheKey = key(game.id, version);
+    var db = null;
+    if (opts.onStatus) opts.onStatus("正在检查 ROM 缓存…");
+    try {
+      db = await withTimeout(idbOpen(), 4000, "IndexedDB");
+    } catch (err) {
+      diag("db_stats", { db: DB_NAME, error: String((err && err.message) || err), source: "open" });
+    }
+
+    if (db) {
+      try {
+        var hit = await readInternal(db, cacheKey, true);
+        if (hit) {
+          // 命中路径不经过下面的 finally（那段只包住下载/写入），手动关闭。
+          try { db.close(); } catch (e) {}
+          if (opts.onStatus) opts.onStatus("已从本地缓存读取 ROM");
+          return { blob: hit.blob, hit: true };
+        }
+      } catch (err) {
+        console.warn("[rom-cache] 读取缓存失败", err);
+      }
+    }
+
+    try {
+      var got = await fetchBlob(url, { signal: opts.signal, onProgress: opts.onProgress });
+      if (got.oversize) {
+        diag("cache_skip", { expectedKey: cacheKey, size: got.size, reason: "oversize" });
+        if (opts.onStatus) opts.onStatus("ROM 较大，本次不缓存");
+        return { oversize: true };
+      }
+      var written = false;
+      if (db) {
+        try {
+          await writeInternal(db, cacheKey, game.id, got.blob, {});
+          written = true;
+          diag("cache_write", { expectedKey: cacheKey, size: got.blob.size, hit: false });
+        } catch (err) {
+          diag("write_error", {
+            expectedKey: cacheKey,
+            size: got.blob.size,
+            error: String((err && err.message) || err),
+            source: "rom_cache_write",
+          });
+          console.warn("[rom-cache] 写入缓存失败（不影响本次游戏）", err);
+        }
+      }
+      if (opts.onStatus) {
+        opts.onStatus(written ? "ROM 已缓存，本次启动不再下载" : "ROM 下载完成");
+      }
+      return { blob: got.blob };
+    } catch (err) {
+      if (err && err.name === "AbortError") return null;
+      throw err;
+    } finally {
+      try { if (db) db.close(); } catch (e) {}
+    }
+  }
+
+  // ---------------------------------------------------------------- 预取
+
+  var prefetchStarted = false;
+  var prefetchRunning = false;
+  var prefetchController = null;
+  var prefetchTimer = null;
+
+  function validId(id) {
+    return typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id);
+  }
+
+  /** Phase 2 的简单候选：recent 前 10 + favorites 保底 1–2（Phase 3 会替换为分桶）。 */
+  function pickCandidates(recent, favorites, excludeIds) {
+    var exclude = {};
+    (excludeIds || []).forEach(function (id) { exclude[String(id)] = true; });
+    var out = [];
+    var seen = {};
+    function add(id, reason) {
+      if (!validId(id) || seen[id] || exclude[id]) return;
+      seen[id] = true;
+      out.push({ id: id, reason: reason });
+    }
+    var favIds = [];
+    (favorites || []).forEach(function (f) {
+      if (f && validId(f.id) && !favIds.includes(f.id)) favIds.push(f.id);
+    });
+    // 收藏保底：收藏数 ≥4 给 2 个名额，否则 1 个；不足则由 recent 补满。
+    var favQuota = favIds.length >= 4 ? 2 : (favIds.length ? 1 : 0);
+    for (var i = 0; i < favIds.length && favQuota > 0; i++) {
+      var before = out.length;
+      add(favIds[i], "favorite");
+      if (out.length > before) favQuota--;
+    }
+    (recent || []).forEach(function (r) {
+      if (out.length >= PREFETCH_MAX) return;
+      add(r && r.id, "recent");
+    });
+    return out.slice(0, PREFETCH_MAX);
+  }
+
+  async function loadRecent() {
+    var recent = [];
+    if (window.RT_PREFS) {
+      try {
+        await withTimeout(window.RT_PREFS.ready, 2000, "prefs");
+      } catch (e) {}
+      try {
+        recent = window.RT_PREFS.get("recentGames") || [];
+      } catch (e) {}
+    }
+    if (!Array.isArray(recent) || !recent.length) {
+      try {
+        var raw = localStorage.getItem(RECENT_KEY);
+        recent = raw ? JSON.parse(raw) : [];
+      } catch (e) {
+        recent = [];
+      }
+    }
+    return Array.isArray(recent) ? recent : [];
+  }
+
+  async function loadFavorites(apiBase, signal) {
+    try {
+      var res = await fetch(apiBase + "/api/favorites", {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: signal,
+      });
+      if (!res.ok) return [];
+      var body = await res.json();
+      return Array.isArray(body) ? body : (body && Array.isArray(body.favorites) ? body.favorites : []);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async function loadVersions(apiBase, ids, signal) {
+    try {
+      var res = await fetch(
+        apiBase + "/api/games/rom-versions?ids=" + encodeURIComponent(ids.join(",")),
+        { credentials: "same-origin", cache: "no-store", signal: signal }
+      );
+      if (!res.ok) return null;
+      var body = await res.json();
+      return body && Array.isArray(body.items) ? body.items : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function runPrefetch(reason, apiBase, excludeIds) {
+    if (prefetchRunning) return;
+    // 定时器等待期间页面可能已切到后台；后台不预取，避免和前台活动抢带宽。
+    if (typeof document !== "undefined" && document.visibilityState &&
+        document.visibilityState !== "visible") {
+      diag("prefetch_skip", { source: reason, reason: "hidden" });
+      return;
+    }
+    // 定时器等待期间用户可能刚关掉开关/切到流量网络，启动前再判定一次。
+    if (!prefetchEnabled()) {
+      diag("prefetch_skip", { source: reason, reason: "disabled" });
+      return;
+    }
+    var netNow = networkAllowed();
+    if (!netNow.ok) {
+      diag("prefetch_skip", { source: reason, reason: netNow.reason });
+      return;
+    }
+    prefetchRunning = true;
+    var started = Date.now();
+    var signal = prefetchController ? prefetchController.signal : undefined;
+    var stats0 = { candidates: 0, hits: 0, skipped: 0, bytes: 0 };
+    var db = null;
+    try {
+      var recent = await loadRecent();
+      if (signal && signal.aborted) return;
+      var favorites = await loadFavorites(apiBase, signal);
+      var picks = pickCandidates(recent, favorites, excludeIds);
+      stats0.candidates = picks.length;
+      diag("prefetch_start", { source: reason, count: picks.length });
+
+      if (!picks.length) {
+        diag("prefetch_done", { source: reason, candidates: 0, skipped: 0, bytes: 0, elapsedMs: Date.now() - started });
+        return;
+      }
+
+      var items = await loadVersions(apiBase, picks.map(function (p) { return p.id; }), signal);
+      if (!items || (signal && signal.aborted)) return;
+      var meta = {};
+      items.forEach(function (it) {
+        if (it && it.id && it.romVersion) meta[it.id] = it;
+      });
+
+      try {
+        db = await withTimeout(idbOpen(), 4000, "IndexedDB");
+      } catch (err) {
+        diag("db_stats", { db: DB_NAME, error: String((err && err.message) || err), source: "prefetch_open" });
+        return;
+      }
+      var current;
+      try {
+        current = await statsInternal(db);
+      } catch (err) {
+        return;
+      }
+      var entryCount = current.rows.length;
+      var cacheBytes = current.total;
+      var sessionBytes = 0;
+
+      for (var i = 0; i < picks.length; i++) {
+        if (signal && signal.aborted) break;
+        var pick = picks[i];
+        var item = meta[pick.id];
+        if (!item) { stats0.skipped++; continue; }
+        var size = Number(item.size) || 0;
+        diag("prefetch_candidate", {
+          gameId: pick.id,
+          source: pick.reason,
+          size: size,
+          romVersion: item.romVersion,
+        });
+        if (!size || size > PREFETCH_MAX_FILE) {
+          stats0.skipped++;
+          diag("prefetch_skip", { gameId: pick.id, reason: "oversize", size: size });
+          continue;
+        }
+        if (sessionBytes + size > PREFETCH_TOTAL_BUDGET) {
+          stats0.skipped++;
+          diag("prefetch_skip", { gameId: pick.id, reason: "budget", size: size });
+          continue;
+        }
+        var cacheKey = key(pick.id, item.romVersion);
+        try {
+          var hit = await readInternal(db, cacheKey, false);
+          if (hit) {
+            stats0.hits++;
+            diag("cache_hit", { gameId: pick.id, expectedKey: cacheKey, size: hit.blob.size, touched: false });
+            continue;
+          }
+        } catch (e) {}
+        // 预取不淘汰真实记录：容量不足就跳过，而不是 prune。
+        if (entryCount >= MAX_ENTRIES || cacheBytes + size > MAX_TOTAL) {
+          stats0.skipped++;
+          diag("prefetch_skip", { gameId: pick.id, reason: "cache_full", size: size });
+          continue;
+        }
+        var romUrl = apiBase + "/api/games/" + encodeURIComponent(pick.id) +
+          "/rom?v=" + encodeURIComponent(pick.id + "-" + item.romVersion);
+        try {
+          var got = await fetchBlob(romUrl, { signal: signal });
+          if (signal && signal.aborted) break;
+          if (got.oversize) {
+            stats0.skipped++;
+            diag("prefetch_skip", { gameId: pick.id, reason: "oversize", size: got.size });
+            continue;
+          }
+          // 接口 size 与实际解压后大小不一致时，以实际字节为准再卡一次 32MB。
+          if (got.blob.size > PREFETCH_MAX_FILE) {
+            stats0.skipped++;
+            diag("prefetch_skip", { gameId: pick.id, reason: "oversize", size: got.blob.size });
+            continue;
+          }
+          if (sessionBytes + got.blob.size > PREFETCH_TOTAL_BUDGET) {
+            stats0.skipped++;
+            diag("prefetch_skip", { gameId: pick.id, reason: "budget", size: got.blob.size });
+            continue;
+          }
+          await writeInternal(db, cacheKey, pick.id, got.blob, { prefetch: true, prune: false });
+          entryCount++;
+          cacheBytes += got.blob.size;
+          sessionBytes += got.blob.size;
+          stats0.bytes += got.blob.size;
+          // 实际 Blob 比接口 size 大导致超限：删掉刚写入的预取项，不碰真实记录。
+          if (entryCount > MAX_ENTRIES || cacheBytes > MAX_TOTAL) {
+            try { await deleteKeys(db, [cacheKey]); } catch (e) {}
+            entryCount--;
+            cacheBytes -= got.blob.size;
+            sessionBytes -= got.blob.size;
+            stats0.bytes -= got.blob.size;
+            stats0.skipped++;
+            diag("prefetch_skip", { gameId: pick.id, reason: "cache_full", size: got.blob.size });
+          }
+        } catch (err) {
+          if (err && err.name === "AbortError") break;
+          stats0.skipped++;
+          diag("prefetch_skip", {
+            gameId: pick.id,
+            reason: "download_error",
+            error: String((err && err.message) || err),
+          });
+        }
+      }
+    } catch (err) {
+      diag("prefetch_skip", { source: reason, reason: "fatal", error: String((err && err.message) || err) });
+    } finally {
+      try { if (db) db.close(); } catch (e) {}
+      prefetchRunning = false;
+      diag("prefetch_done", {
+        source: reason,
+        candidates: stats0.candidates,
+        hit: stats0.hits,
+        skipped: stats0.skipped,
+        bytes: stats0.bytes,
+        elapsedMs: Date.now() - started,
+      });
+    }
+  }
+
+  /**
+   * 启动一次预取（同一页面只启动一次）。delay 默认首页 5s、游戏页 10s。
+   * 返回 Promise 仅用于测试/收尾；页面流程不依赖它。
+   */
+  function startPrefetch(opts) {
+    opts = opts || {};
+    if (prefetchStarted) return Promise.resolve();
+    if (typeof document !== "undefined" && document.visibilityState &&
+        document.visibilityState !== "visible") return Promise.resolve();
+    if (!prefetchEnabled()) {
+      diag("prefetch_skip", { source: opts.reason || "home", reason: "disabled" });
+      return Promise.resolve();
+    }
+    var net = networkAllowed();
+    if (!net.ok) {
+      diag("prefetch_skip", { source: opts.reason || "home", reason: net.reason });
+      return Promise.resolve();
+    }
+    prefetchStarted = true;
+    prefetchController = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var reason = opts.reason === "play" ? "play" : "home";
+    var delay = Number.isFinite(opts.delayMs)
+      ? opts.delayMs
+      : (reason === "play" ? PREFETCH_PLAY_DELAY_MS : PREFETCH_HOME_DELAY_MS);
+    return new Promise(function (resolve) {
+      prefetchTimer = setTimeout(function () {
+        prefetchTimer = null;
+        runPrefetch(reason, opts.apiBase || "", opts.excludeIds || [])
+          .then(resolve, function () { resolve(); });
+      }, delay);
+    });
+  }
+
+  function stopPrefetch() {
+    if (prefetchTimer) {
+      clearTimeout(prefetchTimer);
+      prefetchTimer = null;
+    }
+    if (prefetchController) {
+      try { prefetchController.abort(); } catch (e) {}
+      prefetchController = null;
+    }
+    prefetchRunning = false;
+  }
+
+  // 页面隐藏/关闭立即中断；不报错、不 toast。
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", stopPrefetch);
+    window.addEventListener("beforeunload", stopPrefetch);
+  }
+
+  window.RT_ROM_CACHE = {
+    enabled: enabled,
+    MAX_FILE: MAX_FILE,
+    PREFETCH_MAX_FILE: PREFETCH_MAX_FILE,
+    PREFETCH_TOTAL_BUDGET: PREFETCH_TOTAL_BUDGET,
+    key: key,
+    read: read,
+    peek: peek,
+    stats: stats,
+    prepare: prepare,
+    startPrefetch: startPrefetch,
+    stopPrefetch: stopPrefetch,
+    // 供 Phase 3 分桶排序复用/测试
+    _pickCandidates: pickCandidates,
+  };
+})();

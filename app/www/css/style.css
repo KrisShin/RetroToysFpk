@@ -245,6 +245,15 @@ select {
   font-size: 11.5px;
 }
 
+/* 后台预取开关（与诊断同属本地控件，复用 diag-box 外观） */
+.prefetch-box .prefetch-sub {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.prefetch-box input:disabled + span {
+  opacity: .45;
+}
+
 /* ---------------------------------------------------------------- 游戏网格 */
 .content { min-height: 60vh; }
 

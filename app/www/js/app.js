@@ -240,6 +240,8 @@ function renderGames() {
     card.appendChild(body);
 
     card.addEventListener("click", () => {
+      // 离开首页时中止后台预取，别让预取和游戏页的首帧/存档抢带宽。
+      if (window.RT_ROM_CACHE) RT_ROM_CACHE.stopPrefetch();
       location.href = `play.html?id=${encodeURIComponent(g.id)}`;
     });
     frag.appendChild(card);
@@ -374,6 +376,40 @@ function bindDiagnostics() {
 
 bindDiagnostics();
 
+// 后台预取开关：默认开启。localStorage 只存本机偏好，与 NAS 上的
+// 最近游玩/收藏数据无关；模块未加载时整块隐藏，不显示无效控件。
+function bindPrefetch() {
+  const box = $("#prefetch-box");
+  const toggle = $("#prefetch-toggle");
+  const wifi = $("#prefetch-wifi-toggle");
+  if (!box || !toggle || !wifi) return;
+  if (!window.RT_ROM_CACHE) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  let kill = "on";
+  let wifiOnly = "off";
+  try {
+    if (localStorage.getItem("retrotoys.romPrefetch") === "off") kill = "off";
+    if (localStorage.getItem("retrotoys.romPrefetchWifiOnly") === "on") wifiOnly = "on";
+  } catch {}
+  toggle.checked = kill !== "off";
+  wifi.checked = wifiOnly === "on";
+  wifi.disabled = !toggle.checked;
+  toggle.addEventListener("change", () => {
+    try { localStorage.setItem("retrotoys.romPrefetch", toggle.checked ? "on" : "off"); } catch {}
+    wifi.disabled = !toggle.checked;
+    toast(toggle.checked ? "已开启后台预取" : "已关闭后台预取");
+  });
+  wifi.addEventListener("change", () => {
+    try { localStorage.setItem("retrotoys.romPrefetchWifiOnly", wifi.checked ? "on" : "off"); } catch {}
+    toast(wifi.checked ? "仅在 Wi-Fi 下预取" : "不再限制网络类型");
+  });
+}
+
+bindPrefetch();
+
 (async function init() {
   try {
     // 先用本地缓存立即渲染；NAS 上的偏好到达后再刷新「最近游玩」。
@@ -389,5 +425,9 @@ bindDiagnostics();
       renderSystems();
       if (state.filter === "recent") await loadGames();
     } catch {}
+  }
+  // 首页静置 5 秒后才开始预取；点击游戏卡片会立即中止。
+  if (window.RT_ROM_CACHE) {
+    RT_ROM_CACHE.startPrefetch({ reason: "home", apiBase: API });
   }
 })();

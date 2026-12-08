@@ -487,17 +487,6 @@ function fmtTime(ms) {
   return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-// ---------------------------------------------------------------- 启动存档检测
-
-/** ROM 缓存默认开启；在 localStorage 里设 "off" 可退回「每次重新下载」。 */
-function romCacheEnabled() {
-  try {
-    return localStorage.getItem("retrotoys.romCache") !== "off";
-  } catch {
-    return true;
-  }
-}
-
 // ---------------------------------------------------------------- 最近游玩记录
 
 const RECENT_KEY = "retrotoys.recentGames"; // 旧版本遗留键，prefs.js 会迁移
@@ -536,17 +525,8 @@ function recordRecentGame() {
 
 // ---------------------------------------------------------------- ROM 本地缓存
 //
-// 为什么不用 EJS 自带的 IndexedDB 缓存：它的命中和写入都依赖 HEAD 响应的
-// Content-Length，飞牛网关/中继可能剥掉该头，比较 `content-length === xxx`
-// 永远为假（NaN < limit 也为假），于是每次都静默重下。这里由前端自己把
-// ROM 存成 Blob：第二次进入直接用 blob: URL 交给 EJS，连 HEAD 都不发。
-// 首次填充就是一次普通的 GET（和 EJS 原来那次下载相同），不额外占带宽。
-
-const ROM_CACHE_DB = "retrotoys-roms";
-const ROM_CACHE_STORE = "roms";
-const ROM_CACHE_MAX_FILE = 64 * 1024 * 1024;   // 单文件上限，排除 PS1 大镜像
-const ROM_CACHE_MAX_TOTAL = 512 * 1024 * 1024; // 本地缓存总量上限
-const ROM_CACHE_MAX_ENTRIES = 24;
+// 缓存与预取实现已抽到 js/rom-cache.js（window.RT_ROM_CACHE），首页和游戏页
+// 共用同一套 IndexedDB 逻辑，避免两份实现漂移。
 
 function withTimeout(promise, ms, label) {
   return new Promise((resolve, reject) => {
@@ -558,310 +538,12 @@ function withTimeout(promise, ms, label) {
   });
 }
 
-function idbOpenRomCache() {
-  return new Promise((resolve, reject) => {
-    if (!window.indexedDB) {
-      reject(new Error("IndexedDB 不可用"));
-      return;
-    }
-    let req;
-    try {
-      req = indexedDB.open(ROM_CACHE_DB, 1);
-    } catch (e) {
-      reject(e);
-      return;
-    }
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(ROM_CACHE_STORE)) {
-        db.createObjectStore(ROM_CACHE_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error("打开 IndexedDB 失败"));
-    req.onblocked = () => reject(new Error("IndexedDB 被其他页面占用"));
-  });
-}
-
-function idbRequest(req) {
-  return new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error("IndexedDB 请求失败"));
-  });
-}
-
-function idbTxDone(tx) {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error("IndexedDB 事务失败"));
-    tx.onabort = () => reject(tx.error || new Error("IndexedDB 事务中止"));
-  });
-}
-
-function romCacheKey(id, version) {
-  return `${id}@${version}`;
-}
-
-/** 读取缓存。touch=true 时把 at 刷新为当前时间（真 LRU），失败不影响返回。 */
-async function romCacheRead(db, key, touch) {
-  const started = Date.now();
-  let rec = null;
-  try {
-    const tx = db.transaction(ROM_CACHE_STORE, "readonly");
-    rec = await idbRequest(tx.objectStore(ROM_CACHE_STORE).get(key));
-  } catch (err) {
-    if (window.RT_DIAG) RT_DIAG.log("cache_read", { expectedKey: key, hit: false, error: String(err && err.message || err) });
-    return null;
-  }
-  const valid = rec && rec.blob && typeof rec.blob.size === "number" && rec.blob.size > 0;
-  if (!valid) {
-    if (window.RT_DIAG) RT_DIAG.log("cache_read", { expectedKey: key, hit: false, elapsedMs: Date.now() - started });
-    return null;
-  }
-  let touched = false;
-  if (touch) {
-    // 单独的 readwrite 事务：不把上面的 readonly 事务升级，避免 TransactionInactive。
-    try {
-      const wtx = db.transaction(ROM_CACHE_STORE, "readwrite");
-      const store = wtx.objectStore(ROM_CACHE_STORE);
-      const req = store.get(key);
-      req.onsuccess = () => {
-        const cur = req.result;
-        if (cur && cur.blob && cur.blob.size > 0) {
-          try { store.put(Object.assign({}, cur, { at: Date.now() }), key); } catch {}
-        }
-      };
-      await idbTxDone(wtx);
-      touched = true;
-    } catch (err) {
-      if (window.RT_DIAG) RT_DIAG.log("write_error", { expectedKey: key, error: String(err && err.message || err), source: "touch" });
-    }
-  }
-  if (window.RT_DIAG) {
-    RT_DIAG.log("cache_read", {
-      expectedKey: key,
-      hit: true,
-      size: rec.blob.size,
-      at: Number(rec.at) || 0,
-      touched,
-      elapsedMs: Date.now() - started,
-    });
-  }
-  return rec;
-}
-
-/** 预取用：只读、不刷新 at，避免后台预取搅乱真实游戏的 LRU 顺序。 */
-function romCachePeek(db, key) {
-  return romCacheRead(db, key, false);
-}
-
-async function romCacheDelete(db, keys) {
-  if (!keys.length) return;
-  const tx = db.transaction(ROM_CACHE_STORE, "readwrite");
-  const store = tx.objectStore(ROM_CACHE_STORE);
-  for (const k of keys) store.delete(k);
-  await idbTxDone(tx);
-}
-
-/**
- * 逐 key 读取元数据。绝不 getAll()：24×64MB 一次性把 Blob 拉进内存，
- * 移动端可能直接 OOM。每次 get 后只保留 {key,size,at} 就释放 Blob。
- */
-async function romCacheStats(db) {
-  const keys = await idbRequest(
-    db.transaction(ROM_CACHE_STORE, "readonly").objectStore(ROM_CACHE_STORE).getAllKeys()
-  );
-  const rows = [];
-  let total = 0;
-  for (const key of keys) {
-    let rec = null;
-    try {
-      rec = await idbRequest(
-        db.transaction(ROM_CACHE_STORE, "readonly").objectStore(ROM_CACHE_STORE).get(key)
-      );
-    } catch {}
-    const size =
-      Number(rec && rec.size) ||
-      Number(rec && rec.blob && rec.blob.size) ||
-      0;
-    rows.push({ key, size, at: Number(rec && rec.at) || 0 });
-    total += size;
-  }
-  return { rows, total };
-}
-
-/** 写入后清理：同游戏旧版本立即删，其余按 at 从旧到新淘汰到上限以内。 */
-async function romCachePrune(db, keepKey, keepGameId) {
-  let before;
-  try {
-    before = await romCacheStats(db);
-  } catch (err) {
-    if (window.RT_DIAG) RT_DIAG.log("prune", { db: ROM_CACHE_DB, error: String(err && err.message || err), expectedKey: keepKey });
-    return;
-  }
-
-  const deleted = [];
-  const dropSet = new Set();
-  const prefix = `${keepGameId}@`;
-  for (const row of before.rows) {
-    if (row.key !== keepKey && typeof row.key === "string" && row.key.startsWith(prefix)) {
-      deleted.push({ key: row.key, size: row.size, at: row.at, reason: "stale_version" });
-      dropSet.add(row.key);
-    }
-  }
-
-  let rows = before.rows.filter((r) => !dropSet.has(r.key)).sort((a, b) => a.at - b.at);
-  let total = rows.reduce((sum, e) => sum + e.size, 0);
-  let count = rows.length;
-  for (const e of rows) {
-    if (count <= ROM_CACHE_MAX_ENTRIES && total <= ROM_CACHE_MAX_TOTAL) break;
-    if (e.key === keepKey) continue;
-    const reason = count > ROM_CACHE_MAX_ENTRIES ? "max_entries" : "max_total";
-    deleted.push({ key: e.key, size: e.size, at: e.at, reason });
-    dropSet.add(e.key);
-    total -= e.size;
-    count--;
-  }
-
-  try {
-    await romCacheDelete(db, [...dropSet]);
-  } catch (err) {
-    if (window.RT_DIAG) RT_DIAG.log("prune", { db: ROM_CACHE_DB, error: String(err && err.message || err), expectedKey: keepKey, deleted });
-    return;
-  }
-
-  if (window.RT_DIAG) {
-    RT_DIAG.log("prune", {
-      db: ROM_CACHE_DB,
-      before: before.rows.length,
-      after: count,
-      bytes: before.total,
-      expectedKey: keepKey,
-      deleted,
-    });
-  }
-}
-
-async function romCacheWrite(db, key, id, blob) {
-  const tx = db.transaction(ROM_CACHE_STORE, "readwrite");
-  tx.objectStore(ROM_CACHE_STORE).put(
-    { gameId: id, size: blob.size, at: Date.now(), blob },
-    key
-  );
-  await idbTxDone(tx);
-  await romCachePrune(db, key, id);
-}
-
-/**
- * 流式读取 ROM 并组 Blob；网关不给 Content-Length 也能按实际字节判断上限。
- * gzip 时 Content-Length 是压缩长度、body 是解压后字节：服务端用
- * X-Retro-Rom-Size 提供原始大小，进度/上限都以它为准，并对百分比 clamp。
- */
-async function fetchRomBlob(url, onProgress) {
-  // no-store：避免 IDB 已存一份、HTTP cache 又存一份（2Mbps/小存储设备不划算）。
-  const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const wireLength = Number(res.headers.get("content-length")) || 0;
-  const decodedLength = Number(res.headers.get("x-retro-rom-size")) || 0;
-  const limitLength = decodedLength || wireLength;
-  if (limitLength > ROM_CACHE_MAX_FILE) return { oversize: true, size: limitLength };
-
-  if (!res.body || typeof res.body.getReader !== "function") {
-    const blob = await res.blob();
-    if (blob.size > ROM_CACHE_MAX_FILE) return { oversize: true, size: blob.size };
-    if (!blob.size) throw new Error("ROM 为空");
-    return { blob, size: blob.size };
-  }
-
-  const reader = res.body.getReader();
-  const chunks = [];
-  let loaded = 0;
-  const displayTotal = decodedLength || wireLength;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value && value.length) {
-      chunks.push(value);
-      loaded += value.length;
-    }
-    if (loaded > ROM_CACHE_MAX_FILE) {
-      try { await reader.cancel(); } catch {}
-      return { oversize: true, size: loaded };
-    }
-    if (onProgress) onProgress(loaded, displayTotal);
-  }
-  if (!loaded) throw new Error("ROM 为空");
-  return { blob: new Blob(chunks), size: loaded };
-}
-
-/**
- * 优先读本地缓存；未命中则下载并写入。任何失败都返回 null，
- * 调用方回退到原来的直连 URL，不影响游戏本身能否启动。
- */
-async function prepareRomCache(game, version, url) {
-  const key = romCacheKey(game.id, version);
-  let db = null;
-  try {
-    db = await withTimeout(idbOpenRomCache(), 4000, "IndexedDB");
-  } catch (err) {
-    console.warn("[rom-cache] IndexedDB 不可用，回退直连", err);
-  }
-
-  if (db) {
-    try {
-      // 真实游戏读取：命中即刷新 at，这是 LRU 的本意。
-      const hit = await romCacheRead(db, key, true);
-      if (hit) {
-        try { db.close(); } catch {}
-        console.info("[rom-cache] 命中本地缓存", key, hit.blob.size);
-        return { blob: hit.blob, hit: true };
-      }
-    } catch (err) {
-      console.warn("[rom-cache] 读取缓存失败", err);
-    }
-  }
-
-  const got = await fetchRomBlob(url, (loaded, total) => {
-    if (total > 0) {
-      // gzip 下 total 取服务端原始大小；万一网关剥头仍按压缩长度算，clamp 到 100%。
-      const pct = Math.max(0, Math.min(100, Math.round((loaded / total) * 100)));
-      setStartHint(`首次缓存 ROM… ${pct}%`);
-    } else {
-      setStartHint(`正在下载 ROM… ${(loaded / 1048576).toFixed(1)} MB`);
-    }
-  });
-  if (got.oversize) {
-    try { db && db.close(); } catch {}
-    if (window.RT_DIAG) RT_DIAG.log("cache_skip", { expectedKey: key, size: got.size, reason: "oversize" });
-    console.info("[rom-cache] ROM 超过单文件上限，不缓存", got.size);
-    return { oversize: true };
-  }
-  if (db) {
-    try {
-      await romCacheWrite(db, key, game.id, got.blob);
-      if (window.RT_DIAG) RT_DIAG.log("cache_write", { expectedKey: key, size: got.blob.size, hit: false });
-      console.info("[rom-cache] 已写入本地缓存", key, got.blob.size);
-    } catch (err) {
-      if (window.RT_DIAG) RT_DIAG.log("write_error", { expectedKey: key, size: got.blob.size, error: String(err && err.message || err), source: "rom_cache_write" });
-      console.warn("[rom-cache] 写入缓存失败（不影响本次游戏）", err);
-    }
-    try { db.close(); } catch {}
-  }
-  return { blob: got.blob };
-}
-
-/** 诊断用：只在开关开启时枚举一次缓存元数据，不影响正常启动。 */
+/** 诊断用：只读取缓存元数据，不把 Blob 拉进内存；开关关闭时零开销。 */
 async function logRomCacheDbStats() {
-  if (!window.RT_DIAG || !RT_DIAG.isEnabled()) return;
-  let db = null;
-  try {
-    db = await withTimeout(idbOpenRomCache(), 4000, "IndexedDB");
-    const stats = await romCacheStats(db);
-    RT_DIAG.log("db_stats", { db: ROM_CACHE_DB, keys: stats.rows.length, bytes: stats.total });
-  } catch (err) {
-    RT_DIAG.log("db_stats", { db: ROM_CACHE_DB, error: String((err && err.message) || err) });
-  } finally {
-    try { if (db) db.close(); } catch {}
+  if (!window.RT_DIAG || !RT_DIAG.isEnabled() || !window.RT_ROM_CACHE) return;
+  const stats = await RT_ROM_CACHE.stats();
+  if (stats) {
+    RT_DIAG.log("db_stats", { db: "retrotoys-roms", keys: stats.entries, bytes: stats.bytes });
   }
 }
 
@@ -2675,6 +2357,17 @@ document.addEventListener("webkitfullscreenchange", onFullscreenChange);
 window.EJS_onGameStart = function () {
   state.emulatorReady = true;
   recordRecentGame();
+  // 启动 10 秒后再预取：先让首帧、存档恢复和音频稳定下来，避免后台下载
+  // 抢 2Mbps 带宽。排除当前游戏（它已经在本地/正在读），失败完全静默。
+  if (window.RT_ROM_CACHE && !state.playPrefetchScheduled) {
+    state.playPrefetchScheduled = true;
+    RT_ROM_CACHE.startPrefetch({
+      reason: "play",
+      apiBase: API,
+      excludeIds: [gameId],
+      delayMs: 10000,
+    });
+  }
   // 兜底再装一次宿主聚焦门（正常已在 GameManager 构造时装好）。
   try { rtGuardHostFocus(); } catch {}
   // 没有待加载的存档时，自动存档立即可用；有待加载的则在加载流程结束后放开，
@@ -2763,13 +2456,15 @@ async function boot() {
   // ROM 缓存的版本键由服务端实时 stat 得出；旧服务端没有该字段时强制关闭，
   // 否则 EJS 会把所有游戏共用 "rom" 这个缓存键，可能串档。
   const romVersion = state.game.romVersion || "";
-  const wantRomCache = romCacheEnabled() && !!romVersion;
+  const wantRomCache = !!window.RT_ROM_CACHE && RT_ROM_CACHE.enabled() && !!romVersion;
 
   // 诊断默认关闭：RT_DIAG.log 内部早退，captureEnv 也只在开启后才值得调用。
   if (window.RT_DIAG) {
     try {
       RT_DIAG.noteRomVersion(gameId, romVersion);
-      const expectedKey = romVersion ? romCacheKey(gameId, romVersion) : null;
+      const expectedKey = romVersion && window.RT_ROM_CACHE
+        ? RT_ROM_CACHE.key(gameId, romVersion)
+        : null;
       RT_DIAG.captureEnv()
         .then((env) => {
           RT_DIAG.log("game_enter", Object.assign({
@@ -2777,7 +2472,7 @@ async function boot() {
             romVersion,
             wantRomCache,
             expectedKey,
-            db: ROM_CACHE_DB,
+            db: "retrotoys-roms",
             source: "play",
           }, env));
         })
@@ -2860,18 +2555,25 @@ async function boot() {
   let emuGameUrl = romApiUrl;
   let emuGameName = state.game.name;
   if (wantRomCache) {
-    setStartHint("正在检查 ROM 缓存…");
     try {
-      const cached = await prepareRomCache(state.game, romVersion, romApiUrl);
+      const cached = await RT_ROM_CACHE.prepare(state.game, romVersion, romApiUrl, {
+        onStatus: setStartHint,
+        onProgress: (loaded, total) => {
+          if (total > 0) {
+            // gzip 下 total 取服务端原始大小；网关剥头时按压缩长度算，clamp 到 100%。
+            const pct = Math.max(0, Math.min(100, Math.round((loaded / total) * 100)));
+            setStartHint(`首次缓存 ROM… ${pct}%`);
+          } else {
+            setStartHint(`正在下载 ROM… ${(loaded / 1048576).toFixed(1)} MB`);
+          }
+        },
+      });
       if (cached && cached.blob) {
         emuGameUrl = URL.createObjectURL(cached.blob);
         // blob: URL 下 EJS 用 EJS_gameName 当 ROM 文件名，必须补扩展名，
         // 核心/压缩检测才能按 .nes/.zip/.iso 等正常识别。
         if (state.game.ext) emuGameName = `${state.game.name}.${state.game.ext}`;
-        setStartHint(cached.hit ? "已从本地缓存读取 ROM" : "ROM 已缓存，本次启动不再下载");
-      } else if (cached && cached.oversize) {
-        setStartHint("ROM 较大，本次不缓存");
-      } else {
+      } else if (!(cached && cached.oversize)) {
         setStartHint(START_HINT);
       }
     } catch (err) {
@@ -2896,7 +2598,7 @@ async function boot() {
   // 版本键不可用时（旧服务端）退回原来的「不缓存」。EJS_CacheLimit 是
   // 单文件上限，不是总量：排除 300–700 MB 的 PS1 镜像，避免塞满手机存储。
   window.EJS_disableDatabases = !wantRomCache;
-  window.EJS_CacheLimit = wantRomCache ? 64 * 1024 * 1024 : 0;
+  window.EJS_CacheLimit = wantRomCache ? RT_ROM_CACHE.MAX_FILE : 0;
   window.EJS_disableLocalStorage = false;
   /*
    * 触屏设备禁止 EJS 自动聚焦 #game。

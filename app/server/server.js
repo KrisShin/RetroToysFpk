@@ -77,6 +77,7 @@ function computeBuildId() {
     path.join(WWW_DIR, "play.html"),
     path.join(WWW_DIR, "js", "prefs.js"),
     path.join(WWW_DIR, "js", "diag.js"),
+    path.join(WWW_DIR, "js", "rom-cache.js"),
     path.join(WWW_DIR, "js", "app.js"),
     path.join(WWW_DIR, "js", "play.js"),
     path.join(WWW_DIR, "css", "style.css"),
@@ -887,6 +888,38 @@ route("GET", "/api/games", async (req, res) => {
 route("POST", "/api/library/refresh", async (req, res) => {
   await scanLibrary();
   sendJSON(res, 200, { ok: true, total: library.size, scannedAt: libraryScannedAt });
+});
+
+// 预取候选的实时版本/大小。必须排在 /api/games/:id 之前，否则
+// "rom-versions" 会被当成游戏 ID。只返回库内存在且 ROM 文件仍可读的条目，
+// 不暴露绝对路径；ids 上限 20，避免被当成批量扫描接口滥用。
+route("GET", "/api/games/rom-versions", async (req, res) => {
+  let rawIds = [];
+  try {
+    const ids = new URL(req.url, "http://localhost").searchParams.get("ids") || "";
+    rawIds = ids.split(",").slice(0, 20);
+  } catch {}
+  const seen = new Set();
+  const items = [];
+  for (const raw of rawIds) {
+    const id = String(raw || "").trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const game = getGame(id);
+    if (!game) continue;
+    const abs = romPathOf(game);
+    if (!abs) continue;
+    const stat = await fsp.stat(abs).catch(() => null);
+    if (!stat || !stat.isFile()) continue;
+    items.push({
+      id,
+      romVersion: romVersionOf(stat),
+      size: stat.size,
+      mtime: Math.floor(stat.mtimeMs),
+      ext: game.ext || path.extname(game.file).slice(1).toLowerCase(),
+    });
+  }
+  sendJSON(res, 200, { items });
 });
 
 route("GET", "/api/games/:id", async (req, res, params) => {
