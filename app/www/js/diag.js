@@ -21,7 +21,7 @@
     "gameId", "romVersion", "origin", "ua", "platform", "persisted",
     "usage", "quota", "db", "keys", "bytes", "expectedKey", "actualKey",
     "hit", "miss", "deleted", "reason", "writeError", "elapsedMs",
-    "source", "wantRomCache", "touched", "size", "at", "before", "after",
+    "source", "wantRomCache", "touched", "size", "at", "before", "after", "requested",
     "error", "from", "to", "count", "candidates", "skipped", "budget",
     "plays", "score", "favorite",
     // ROM 缓存命中校验（只记首尾 32 字节指纹，不含 URL/路径）
@@ -36,6 +36,15 @@
 
   var state = null;
   var quotaBroken = false;
+
+  // 1.1.5 持久化实验：本次启动的状态只在内存里，诊断事件才落盘。
+  var persistState = {
+    requested: false,
+    before: null,
+    after: null,
+    result: null,
+    status: "pending", // pending | granted | rejected | unsupported | error
+  };
 
   function emptyState() {
     return { enabled: false, events: [], versions: {}, dropped: 0 };
@@ -186,6 +195,57 @@
     return Promise.all(jobs).then(function () { return env; });
   }
 
+  /**
+   * 1.1.5 持久化实验（低成本尝试，非根治）：
+   * 启动时尽早向浏览器申请持久化存储，缓解 IndexedDB 被按 best-effort 驱逐。
+   * 结果只记入本地诊断（默认关闭、零网络请求）；不支持/失败一律静默。
+   * 注意：iOS WebView 常拒绝该申请，且不覆盖宿主清理；根治需宿主侧
+   * 持久化 WKWebsiteDataStore 或原生容器，网页侧无解。详见 docs/1.1.5-persist-experiment.md。
+   */
+  function requestPersistence() {
+    persistState.requested = true;
+    var storage = null;
+    try { storage = navigator.storage || null; } catch (e) {}
+    if (!storage || typeof storage.persist !== "function") {
+      persistState.status = "unsupported";
+      log("persist_request", persistSnapshot());
+      return;
+    }
+    withTimeout(Promise.resolve().then(function () { return storage.persisted(); }), 1500)
+      .then(function (v) { persistState.before = v === true; })
+      .catch(function () {})
+      .then(function () {
+        return withTimeout(Promise.resolve().then(function () { return storage.persist(); }), 1500);
+      })
+      .then(function (v) {
+        persistState.result = v === true;
+        persistState.status = v === true ? "granted" : "rejected";
+        // 申请后 persisted() 必须等浏览器真正更新状态；短超时会误报 false，
+        // 失败时保留 null（未知），不要伪装成「未持久化」。
+        return withTimeout(Promise.resolve().then(function () { return storage.persisted(); }), 5000)
+          .catch(function () { return null; });
+      })
+      .then(function (v) {
+        persistState.after = v === null || v === undefined ? null : v === true;
+        log("persist_result", persistSnapshot());
+      })
+      .catch(function () {
+        persistState.status = "error";
+        log("persist_result", persistSnapshot());
+      });
+  }
+
+  function persistSnapshot() {
+    return {
+      source: "startup",
+      result: persistState.result,
+      status: persistState.status,
+      persisted: persistState.after,
+      before: persistState.before,
+      requested: persistState.requested,
+    };
+  }
+
   /** 记录每个游戏 ROM 版本变化；只保留最近 50 个 gameId。 */
   function noteRomVersion(gameId, version) {
     if (!gameId || !version) return;
@@ -216,6 +276,8 @@
         app: "RetroToys",
         exportedAt: new Date().toISOString(),
         env: env,
+        // 1.1.5 持久化实验：导出时带上本次启动的申请快照，便于真机排查。
+        persist: persistSnapshot(),
         diag: {
           enabled: st.enabled,
           dropped: st.dropped,
@@ -338,6 +400,8 @@
     setEnabled: setEnabled,
     log: log,
     captureEnv: captureEnv,
+    requestPersistence: requestPersistence,
+    persistSnapshot: persistSnapshot,
     noteRomVersion: noteRomVersion,
     export: exportData,
     upload: upload,
@@ -345,4 +409,8 @@
     clear: clear,
     count: count,
   };
+
+  // 越早申请越好：diagnostics 脚本在首页/播放页都是第一个加载的脚本，
+  // 此处立即发起（内部 await 不阻塞页面解析），调用失败一律静默。
+  requestPersistence();
 })();
