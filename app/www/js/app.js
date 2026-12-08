@@ -372,19 +372,20 @@ $("#refresh").addEventListener("click", async () => {
 
 // 诊断入口：默认隐藏，只有 diag.js 成功加载时才显示；开关状态存 localStorage。
 function bindDiagnostics() {
+  const details = $("#diag-details");
   const box = $("#diag-box");
   const toggle = $("#diag-toggle");
   const exportBtn = $("#diag-export");
   const importBtn = $("#diag-import");
   const clearBtn = $("#diag-clear");
   const countEl = $("#diag-count");
-  if (!box || !toggle || !exportBtn || !importBtn || !clearBtn || !countEl) return;
+  if (!details || !box || !toggle || !exportBtn || !importBtn || !clearBtn || !countEl) return;
   const diag = window.RT_DIAG;
   if (!diag) {
-    box.hidden = true;
+    details.hidden = true;
     return;
   }
-  box.hidden = false;
+  details.hidden = false;
   const renderCount = () => {
     const c = diag.count();
     countEl.textContent = "本机 " + c.events + " 条事件" +

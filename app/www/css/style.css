@@ -208,7 +208,23 @@ select {
   font-size: 11px;
 }
 
-/* 本地诊断控件（默认隐藏，diag.js 存在时才显示） */
+/* 本地诊断（不常用，收进二级折叠菜单，diag.js 存在时才显示入口） */
+.diag-details { font-size: 12px; }
+.diag-summary {
+  list-style: none;
+  cursor: pointer;
+  color: var(--text-dim);
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  user-select: none;
+}
+.diag-summary::-webkit-details-marker { display: none; }
+.diag-summary::before { content: "▸ "; }
+.diag-details[open] .diag-summary::before { content: "▾ "; }
+.diag-details[open] .diag-summary { margin-bottom: 8px; }
 .diag-box {
   font-size: 12px;
   color: var(--text-dim);

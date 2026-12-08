@@ -55,19 +55,22 @@
         </label>
         <p class="diag-note">仅缓存最近玩过的游戏，单次最多 96MB，不占前台带宽。</p>
       </div>
-      <div id="diag-box" class="diag-box" hidden>
-        <label class="diag-title">
-          <input id="diag-toggle" type="checkbox" />
-          <span>本地诊断</span>
-        </label>
-        <p class="diag-note" id="diag-count">本机 0 条事件</p>
-        <p class="diag-note">默认只存本机；点「保存到 NAS」才会写入存档目录。导入会覆盖当前诊断。</p>
-        <div class="diag-actions">
-          <button id="diag-export" class="btn ghost" type="button">保存到 NAS</button>
-          <button id="diag-import" class="btn ghost" type="button">导入</button>
-          <button id="diag-clear" class="btn ghost" type="button">清空</button>
+      <details id="diag-details" class="diag-details" hidden>
+        <summary class="diag-summary">高级设置 · 本地诊断</summary>
+        <div id="diag-box" class="diag-box">
+          <label class="diag-title">
+            <input id="diag-toggle" type="checkbox" />
+            <span>本地诊断</span>
+          </label>
+          <p class="diag-note" id="diag-count">本机 0 条事件</p>
+          <p class="diag-note">默认只存本机；点「保存到 NAS」才会写入存档目录。导入会覆盖当前诊断。</p>
+          <div class="diag-actions">
+            <button id="diag-export" class="btn ghost" type="button">保存到 NAS</button>
+            <button id="diag-import" class="btn ghost" type="button">导入</button>
+            <button id="diag-clear" class="btn ghost" type="button">清空</button>
+          </div>
         </div>
-      </div>
+      </details>
       <div class="tips">
         把 ROM 放进 <code>com.kris.retrotoys/roms</code> 目录，按机型分子目录即可自动识别。
       </div>
