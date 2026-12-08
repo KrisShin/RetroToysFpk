@@ -2040,6 +2040,20 @@ function armMenuPadButton() {
 
 const START_HINT = "正在自动启动 · 若没有声音，点一下画面即可开启";
 
+/**
+ * 首次缓存 ROM 的进度文案。loaded 是 fetch 解压后的字节，只有 total 被确认
+ * 是原始大小时才能算百分比；total 缺失或不可信时按已下载 MB 显示，避免把
+ * gzip 压缩长度当分母导致提前显示 100%。
+ */
+function formatRomCacheProgress(loaded, total, isDecoded) {
+  const safeLoaded = Number.isFinite(loaded) && loaded > 0 ? loaded : 0;
+  if (isDecoded && Number.isFinite(total) && total > 0 && safeLoaded <= total) {
+    const pct = Math.max(0, Math.min(100, Math.round((safeLoaded / total) * 100)));
+    return `首次缓存 ROM… ${pct}%`;
+  }
+  return `正在下载 ROM… ${(safeLoaded / 1048576).toFixed(1)} MB`;
+}
+
 function showStartHint() {
   if ($("#start-hint")) return;
   const stage = $(".play-stage");
@@ -2580,14 +2594,8 @@ async function boot() {
     try {
       const cached = await RT_ROM_CACHE.prepare(state.game, romVersion, romApiUrl, {
         onStatus: setStartHint,
-        onProgress: (loaded, total) => {
-          if (total > 0) {
-            // gzip 下 total 取服务端原始大小；网关剥头时按压缩长度算，clamp 到 100%。
-            const pct = Math.max(0, Math.min(100, Math.round((loaded / total) * 100)));
-            setStartHint(`首次缓存 ROM… ${pct}%`);
-          } else {
-            setStartHint(`正在下载 ROM… ${(loaded / 1048576).toFixed(1)} MB`);
-          }
+        onProgress: (loaded, total, isDecoded) => {
+          setStartHint(formatRomCacheProgress(loaded, total, isDecoded));
         },
       });
       if (cached && cached.blob) {

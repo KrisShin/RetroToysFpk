@@ -386,6 +386,10 @@
     var chunks = [];
     var loaded = 0;
     var displayTotal = decodedLength || wireLength;
+    // 第三个参数表示 displayTotal 是否为可信的原始大小。缺失
+    // X-Retro-Rom-Size 时 displayTotal 可能只是压缩长度，不能拿来算百分比；
+    // header 与解压后字节冲突时同样降级，避免进度提前到 100%。
+    var isDecoded = decodedLength > 0;
     for (;;) {
       var step = await reader.read();
       if (step.done) break;
@@ -397,7 +401,11 @@
         try { await reader.cancel(); } catch (e) {}
         return { oversize: true, size: loaded };
       }
-      if (opts.onProgress) opts.onProgress(loaded, displayTotal, !!decodedLength);
+      if (isDecoded && loaded > displayTotal) {
+        displayTotal = 0;
+        isDecoded = false;
+      }
+      if (opts.onProgress) opts.onProgress(loaded, displayTotal, isDecoded);
     }
     if (!loaded) throw new Error("ROM 为空");
     return { blob: new Blob(chunks), size: loaded };
