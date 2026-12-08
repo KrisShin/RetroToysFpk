@@ -24,6 +24,8 @@
     "source", "wantRomCache", "touched", "size", "at", "before", "after",
     "error", "from", "to", "count", "candidates", "skipped", "budget",
     "plays", "score", "favorite",
+    // ROM 缓存命中校验（只记首尾 32 字节指纹，不含 URL/路径）
+    "expectedSize", "expectedHead", "head", "expectedTail", "tail",
   ];
   var FIELD_SET = {};
   for (var i = 0; i < FIELD_KEYS.length; i++) FIELD_SET[FIELD_KEYS[i]] = true;

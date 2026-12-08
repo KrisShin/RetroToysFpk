@@ -19,6 +19,11 @@
   var MAX_FILE = 64 * 1024 * 1024;        // 单文件缓存上限（真实游玩）
   var MAX_TOTAL = 512 * 1024 * 1024;      // 缓存总量上限
   var MAX_ENTRIES = 24;                   // 缓存条目上限
+  // 命中校验只读首尾各 32 字节：Android WebView 里 IndexedDB 记录可能
+  // 「size > 0 但 Blob 数据已读不出来」，EJS fetch(blob:) 会直接报
+  // Network Error。首尾指纹能发现不可读/截断/内容不符，开销可忽略。
+  var SIG_BYTES = 32;
+  var SIG_TIMEOUT_MS = 2000;
 
   // 预取上限（老大拍板：所有候选单文件统一 32MB，不再分层）
   var PREFETCH_MAX = 10;
@@ -109,6 +114,80 @@
     });
   }
 
+  function bytesToHex(bytes) {
+    var out = "";
+    for (var i = 0; i < bytes.length; i++) {
+      var h = bytes[i].toString(16);
+      out += h.length < 2 ? "0" + h : h;
+    }
+    return out;
+  }
+
+  /**
+   * 首尾指纹。读取失败/超时会 reject，调用方按「记录不可用」处理。
+   * 旧记录没有 head/tail 时只做可读性校验，向后兼容。
+   */
+  async function blobSig(blob) {
+    var n = Math.min(SIG_BYTES, blob.size);
+    if (n <= 0) return { head: "", tail: "" };
+    var headBuf = await withTimeout(blob.slice(0, n).arrayBuffer(), SIG_TIMEOUT_MS, "读取缓存头");
+    var head = bytesToHex(new Uint8Array(headBuf));
+    if (blob.size <= n) return { head: head, tail: head };
+    var tailBuf = await withTimeout(
+      blob.slice(blob.size - n, blob.size).arrayBuffer(),
+      SIG_TIMEOUT_MS,
+      "读取缓存尾"
+    );
+    return { head: head, tail: bytesToHex(new Uint8Array(tailBuf)) };
+  }
+
+  /**
+   * 校验一条缓存记录是否可安全交给 EJS：
+   *  - blob 存在且非空；
+   *  - 元数据 size 与 blob.size 一致；
+   *  - 首尾字节真的读得出来（WebView 里 IDB Blob 失联会在这里暴露）；
+   *  - 若写入时存了指纹，首尾必须完全一致。
+   * 返回 { ok, reason, sig, expected }。
+   */
+  async function inspectRecord(rec) {
+    var expected = {
+      size: rec && Number.isFinite(Number(rec.size)) ? Number(rec.size) : 0,
+      head: (rec && typeof rec.head === "string") ? rec.head : "",
+      tail: (rec && typeof rec.tail === "string") ? rec.tail : "",
+    };
+    if (!rec || !rec.blob || typeof rec.blob.size !== "number" || rec.blob.size <= 0) {
+      return { ok: false, reason: "invalid_record", sig: null, expected: expected };
+    }
+    var actualSize = rec.blob.size;
+    var sig = null;
+    try {
+      sig = await blobSig(rec.blob);
+    } catch (err) {
+      return { ok: false, reason: "unreadable", sig: null, expected: expected };
+    }
+    if (expected.size > 0 && expected.size !== actualSize) {
+      return { ok: false, reason: "size_mismatch", sig: sig, expected: expected };
+    }
+    if (expected.head && expected.head !== sig.head) {
+      return { ok: false, reason: "head_mismatch", sig: sig, expected: expected };
+    }
+    if (expected.tail && expected.tail !== sig.tail) {
+      return { ok: false, reason: "tail_mismatch", sig: sig, expected: expected };
+    }
+    return { ok: true, reason: "", sig: sig, expected: expected };
+  }
+
+  async function deleteCacheKey(db, cacheKey) {
+    try {
+      var tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).delete(cacheKey);
+      await idbTxDone(tx);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   /** 异步读取配额估算；失败/超时返回空对象，绝不阻塞缓存主流程。 */
   function storageEstimate() {
     return new Promise(function (resolve) {
@@ -193,9 +272,23 @@
       diag("cache_read", { expectedKey: cacheKey, hit: false, error: String((err && err.message) || err) });
       return null;
     }
-    var valid = rec && rec.blob && typeof rec.blob.size === "number" && rec.blob.size > 0;
-    if (!valid) {
-      diag("cache_read", { expectedKey: cacheKey, hit: false, elapsedMs: Date.now() - started });
+    var checked = await inspectRecord(rec);
+    if (!checked.ok) {
+      // 坏记录（典型：IDB 里 size 还在、Blob 已读不出来）先删掉，
+      // 让 prepare() 当 miss 重新下载并覆盖，避免第二次进入必现网络错误。
+      diag("cache_bad", {
+        expectedKey: cacheKey,
+        reason: checked.reason,
+        size: rec && rec.blob && Number(rec.blob.size) || 0,
+        expectedSize: checked.expected.size,
+        expectedHead: checked.expected.head,
+        head: checked.sig ? checked.sig.head : "",
+        expectedTail: checked.expected.tail,
+        tail: checked.sig ? checked.sig.tail : "",
+        elapsedMs: Date.now() - started,
+      });
+      if (rec) await deleteCacheKey(db, cacheKey);
+      diag("cache_read", { expectedKey: cacheKey, hit: false, reason: checked.reason, elapsedMs: Date.now() - started });
       return null;
     }
     var touched = false;
@@ -207,7 +300,13 @@
         req.onsuccess = function () {
           var cur = req.result;
           if (cur && cur.blob && cur.blob.size > 0) {
-            try { store.put(Object.assign({}, cur, { at: Date.now() }), cacheKey); } catch (e) {}
+            var next = Object.assign({}, cur, { at: Date.now() });
+            // 旧记录没有指纹时顺手补上，后续命中就能发现截断/内容不符。
+            if (checked.sig && cur.blob.size === rec.blob.size) {
+              if (!next.head) next.head = checked.sig.head;
+              if (!next.tail) next.tail = checked.sig.tail;
+            }
+            try { store.put(next, cacheKey); } catch (e) {}
           }
         };
         await idbTxDone(wtx);
@@ -220,6 +319,8 @@
       expectedKey: cacheKey,
       hit: true,
       size: rec.blob.size,
+      expectedSize: checked.expected.size,
+      head: checked.sig ? checked.sig.head : "",
       at: Number(rec.at) || 0,
       touched: touched,
       elapsedMs: Date.now() - started,
@@ -309,20 +410,26 @@
   async function writeInternal(db, cacheKey, gameId, blob, opts) {
     opts = opts || {};
     var prefetch = opts.prefetch === true;
+    // 指纹只是首尾各 32 字节；算不出来不影响写入，命中时退化为可读性校验。
+    var sig = null;
+    try { sig = await blobSig(blob); } catch (e) {}
     var tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).put(
-      {
-        gameId: gameId,
-        size: blob.size,
-        // 预取记录 at=0：一旦容量吃紧，优先淘汰没真正玩过的预取内容。
-        at: prefetch ? 0 : Date.now(),
-        source: prefetch ? "prefetch" : "play",
-        blob: blob,
-      },
-      cacheKey
-    );
+    var record = {
+      gameId: gameId,
+      size: blob.size,
+      // 预取记录 at=0：一旦容量吃紧，优先淘汰没真正玩过的预取内容。
+      at: prefetch ? 0 : Date.now(),
+      source: prefetch ? "prefetch" : "play",
+      blob: blob,
+    };
+    if (sig) {
+      record.head = sig.head;
+      record.tail = sig.tail;
+    }
+    tx.objectStore(STORE).put(record, cacheKey);
     await idbTxDone(tx);
     if (!prefetch && opts.prune !== false) await pruneInternal(db, cacheKey, gameId);
+    return sig;
   }
 
   /** 公开 stats：只返回数量/字节数，不暴露 Blob。 */
@@ -379,7 +486,15 @@
       var whole = await res.blob();
       if (whole.size > maxBytes) return { oversize: true, size: whole.size };
       if (!whole.size) throw new Error("ROM 为空");
-      return { blob: whole, size: whole.size };
+      return {
+        blob: whole,
+        size: whole.size,
+        expectedSize: decodedLength,
+        // fetch 会自动解压 Content-Encoding: gzip；解压后字节应与
+        // X-Retro-Rom-Size 一致。不一致说明拿到的不是可直接播放的字节，
+        // 本次仍可尝试启动，但绝不能写进缓存，否则下次进入必坏。
+        decodedMismatch: decodedLength > 0 && whole.size !== decodedLength,
+      };
     }
 
     var reader = res.body.getReader();
@@ -408,7 +523,13 @@
       if (opts.onProgress) opts.onProgress(loaded, displayTotal, isDecoded);
     }
     if (!loaded) throw new Error("ROM 为空");
-    return { blob: new Blob(chunks), size: loaded };
+    return {
+      blob: new Blob(chunks),
+      size: loaded,
+      expectedSize: decodedLength,
+      // 同上：解码后大小必须与 X-Retro-Rom-Size 对得上才允许入缓存。
+      decodedMismatch: decodedLength > 0 && loaded !== decodedLength,
+    };
   }
 
   /**
@@ -447,12 +568,30 @@
         if (opts.onStatus) opts.onStatus("ROM 较大，本次不缓存");
         return { oversize: true };
       }
+      if (got.decodedMismatch) {
+        // 传输层解码结果与 X-Retro-Rom-Size 不符：可能是旧服务端/中继未按
+        // 预期解码，或 ROM 在传输中被替换。先保证本次能玩，不写缓存。
+        diag("cache_skip", {
+          expectedKey: cacheKey,
+          size: got.size,
+          expectedSize: got.expectedSize,
+          reason: "size_mismatch",
+        });
+        if (opts.onStatus) opts.onStatus("ROM 大小校验异常，本次不缓存");
+        return { blob: got.blob };
+      }
       var written = false;
       if (db) {
         try {
-          await writeInternal(db, cacheKey, game.id, got.blob, {});
+          var sig = await writeInternal(db, cacheKey, game.id, got.blob, {});
           written = true;
-          diag("cache_write", { expectedKey: cacheKey, size: got.blob.size, hit: false });
+          diag("cache_write", {
+            expectedKey: cacheKey,
+            size: got.blob.size,
+            expectedSize: got.expectedSize || 0,
+            head: sig ? sig.head : "",
+            hit: false,
+          });
         } catch (err) {
           logWriteError({
             expectedKey: cacheKey,
@@ -826,6 +965,17 @@
           if (got.oversize) {
             stats0.skipped++;
             diag("prefetch_skip", { gameId: pick.id, reason: "oversize", size: got.size });
+            continue;
+          }
+          if (got.decodedMismatch) {
+            // 与真实游玩一致：解压后大小对不上就不入缓存，避免预取把坏字节写进去。
+            stats0.skipped++;
+            diag("prefetch_skip", {
+              gameId: pick.id,
+              reason: "size_mismatch",
+              size: got.size,
+              expectedSize: got.expectedSize,
+            });
             continue;
           }
           // 接口 size 与实际解压后大小不一致时，以实际字节为准再卡一次 32MB。
