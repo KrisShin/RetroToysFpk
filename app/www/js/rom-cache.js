@@ -43,6 +43,18 @@
   var KILL_KEY = "retrotoys.romPrefetch";
   var WIFI_KEY = "retrotoys.romPrefetchWifiOnly";
   var RECENT_KEY = "retrotoys.recentGames";
+  // 只用于区分提示文案：曾经写入过 ROM 缓存、这次却 miss，说明是被
+  // 系统清理/失效，而不是第一次下载。localStorage 本身也可能被清，
+  // 所以它只是「锦上添花」，缺失时仍显示中性的下载提示。
+  var SEEN_KEY = "retrotoys.romCacheSeen";
+
+  function everCached() {
+    try { return localStorage.getItem(SEEN_KEY) === "1"; } catch (e) { return false; }
+  }
+
+  function markCached() {
+    try { localStorage.setItem(SEEN_KEY, "1"); } catch (e) {}
+  }
 
   function diag(type, data) {
     try {
@@ -261,8 +273,12 @@
     return String(id) + "@" + String(version);
   }
 
-  /** 读取缓存。touch=true 时刷新 at（真实游玩）；异常/无效记录返回 null。 */
-  async function readInternal(db, cacheKey, touch) {
+  /**
+   * 读取缓存。touch=true 时刷新 at（真实游玩）；异常/无效记录返回 null。
+   * onBad(reason, hadRecord) 只用于调用方提示「缓存失效/被清理」，
+   * 不参与缓存判定。
+   */
+  async function readInternal(db, cacheKey, touch, onBad) {
     var started = Date.now();
     var rec = null;
     try {
@@ -270,10 +286,12 @@
       rec = await idbRequest(tx.objectStore(STORE).get(cacheKey));
     } catch (err) {
       diag("cache_read", { expectedKey: cacheKey, hit: false, error: String((err && err.message) || err) });
+      if (onBad) { try { onBad("read_error", false); } catch (e) {} }
       return null;
     }
     var checked = await inspectRecord(rec);
     if (!checked.ok) {
+      if (onBad) { try { onBad(checked.reason, !!rec); } catch (e) {} }
       // 坏记录（典型：IDB 里 size 还在、Blob 已读不出来）先删掉，
       // 让 prepare() 当 miss 重新下载并覆盖，避免第二次进入必现网络错误。
       diag("cache_bad", {
@@ -548,17 +566,37 @@
       diag("db_stats", { db: DB_NAME, error: String((err && err.message) || err), source: "open" });
     }
 
-    if (db) {
+    // 坏记录/空库都只影响提示文案，不影响下面的重新下载。
+    var badReason = "";
+    var badHadRecord = false;
+    if (db && !opts.skipRead) {
       try {
-        var hit = await readInternal(db, cacheKey, true);
+        var hit = await readInternal(db, cacheKey, true, function (reason, hadRecord) {
+          badReason = reason || "invalid_record";
+          badHadRecord = !!hadRecord;
+        });
         if (hit) {
           // 命中路径不经过下面的 finally（那段只包住下载/写入），手动关闭。
           try { db.close(); } catch (e) {}
-          if (opts.onStatus) opts.onStatus("已从本地缓存读取 ROM");
+          if (opts.onStatus) opts.onStatus("已从本地缓存读取 ROM，正在启动模拟器…");
           return { blob: hit.blob, hit: true };
         }
       } catch (err) {
         console.warn("[rom-cache] 读取缓存失败", err);
+      }
+    }
+
+    // skipRead 是「blob 读不出来」后的重下重试，调用方已经给过更准确的提示。
+    if (opts.onStatus && !opts.skipRead) {
+      if (badHadRecord) {
+        opts.onStatus("本地缓存已失效，正在重新下载 ROM…");
+      } else if (badReason && everCached()) {
+        opts.onStatus("本地缓存已被系统清理，正在重新下载 ROM…");
+      } else if (badReason) {
+        opts.onStatus("正在下载 ROM…");
+      } else {
+        // db 打不开但 localStorage 记得缓存过：避免误称「首次」。
+        opts.onStatus(everCached() ? "本地缓存不可用，正在重新下载 ROM…" : "正在下载 ROM…");
       }
     }
 
@@ -577,7 +615,7 @@
       });
       if (got.oversize) {
         diag("cache_skip", { expectedKey: cacheKey, size: got.size, reason: "oversize" });
-        if (opts.onStatus) opts.onStatus("ROM 较大，本次不缓存");
+        if (opts.onStatus) opts.onStatus("ROM 较大，本次不缓存，正在启动模拟器…");
         return { oversize: true };
       }
       if (got.decodedMismatch) {
@@ -589,7 +627,7 @@
           expectedSize: got.expectedSize,
           reason: "size_mismatch",
         });
-        if (opts.onStatus) opts.onStatus("ROM 大小校验异常，本次不缓存");
+        if (opts.onStatus) opts.onStatus("ROM 大小校验异常，本次不缓存，正在启动模拟器…");
         return { blob: got.blob };
       }
       var written = false;
@@ -597,6 +635,7 @@
         try {
           var sig = await writeInternal(db, cacheKey, game.id, got.blob, {});
           written = true;
+          markCached();
           diag("cache_write", {
             expectedKey: cacheKey,
             size: got.blob.size,
@@ -615,7 +654,7 @@
         }
       }
       if (opts.onStatus) {
-        opts.onStatus(written ? "ROM 已缓存，本次启动不再下载" : "ROM 下载完成");
+        opts.onStatus(written ? "ROM 已缓存，正在启动模拟器…" : "ROM 下载完成，正在启动模拟器…");
       }
       return { blob: got.blob };
     } catch (err) {

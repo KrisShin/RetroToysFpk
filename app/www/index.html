@@ -44,20 +44,20 @@
     <nav id="systems" class="systems"></nav>
     <div class="sidebar-foot">
       <div id="userbox" class="userbox"></div>
-      <div id="prefetch-box" class="diag-box prefetch-box" hidden>
-        <label class="diag-title">
-          <input id="prefetch-toggle" type="checkbox" />
-          <span>后台预取最近 ROM</span>
-        </label>
-        <label class="diag-title prefetch-sub">
-          <input id="prefetch-wifi-toggle" type="checkbox" />
-          <span>仅 Wi-Fi 时预取</span>
-        </label>
-        <p class="diag-note">仅缓存最近玩过的游戏，单次最多 96MB，不占前台带宽。</p>
-      </div>
-      <details id="diag-details" class="diag-details" hidden>
-        <summary class="diag-summary">高级设置 · 本地诊断</summary>
-        <div id="diag-box" class="diag-box">
+      <details id="advanced-details" class="diag-details" hidden>
+        <summary class="diag-summary">高级设置</summary>
+        <div id="prefetch-box" class="diag-box prefetch-box" hidden>
+          <label class="diag-title">
+            <input id="prefetch-toggle" type="checkbox" />
+            <span>后台预取最近 ROM</span>
+          </label>
+          <label class="diag-title prefetch-sub">
+            <input id="prefetch-wifi-toggle" type="checkbox" />
+            <span>仅 Wi-Fi 时预取</span>
+          </label>
+          <p class="diag-note">仅缓存最近玩过的游戏，单次最多 96MB，不占前台带宽。</p>
+        </div>
+        <div id="diag-box" class="diag-box" hidden>
           <label class="diag-title">
             <input id="diag-toggle" type="checkbox" />
             <span>本地诊断</span>

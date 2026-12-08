@@ -19,13 +19,33 @@ const API = (() => {
   return m ? m[0] : "";
 })();
 
+/*
+ * 记住上次停留的 tab。play → home 在 iOS WebView 里通常是整页重载
+ * （不是 bfcache），只存在内存里会退回「全部游戏」，所以写 localStorage。
+ * 机型 tab 的 key 由服务端目录名决定，用保守字符集过滤脏值。
+ */
+const FILTER_KEY = "retrotoys.filter";
+function readSavedFilter() {
+  try {
+    const v = localStorage.getItem(FILTER_KEY);
+    if (!v) return "all";
+    if (v === "all" || v === "recent" || v === "favorites") return v;
+    return /^[a-zA-Z0-9_-]{1,32}$/.test(v) ? v : "all";
+  } catch {
+    return "all";
+  }
+}
+function saveFilter() {
+  try { localStorage.setItem(FILTER_KEY, state.filter); } catch {}
+}
+
 const state = {
   games: [],
   systems: [],
   counts: {},
   libraryTotal: 0,
   favoriteTotal: 0,
-  filter: "all",
+  filter: readSavedFilter(),
   query: "",
   sort: "name",
   me: null,
@@ -151,6 +171,7 @@ function renderSystems() {
     btn.querySelector(".count").textContent = it.count;
     btn.addEventListener("click", () => {
       state.filter = it.key;
+      saveFilter();
       renderSystems();
       loadGames();
     });
@@ -285,6 +306,16 @@ async function loadGames() {
   state.counts = data.counts;
   state.libraryTotal = data.libraryTotal || 0;
   state.favoriteTotal = data.favoriteTotal || 0;
+  // 上次记录的机型可能已被删除/改名：回退到「全部游戏」，
+  // 否则会出现网格空白且侧栏没有任何选中项。
+  const filterKnown = state.filter === "all" || state.filter === "recent" ||
+    state.filter === "favorites" ||
+    Object.prototype.hasOwnProperty.call(data.counts, state.filter);
+  if (!filterKnown) {
+    state.filter = "all";
+    saveFilter();
+    return loadGames();
+  }
   if (state.filter === "recent") {
     const byId = new Map(data.games.map((g) => [g.id, g]));
     const seen = new Set();
@@ -370,22 +401,35 @@ $("#refresh").addEventListener("click", async () => {
   }
 });
 
+// 预取与诊断同属「高级设置」；任意一个模块可用时才显示折叠入口，
+// 两个都不可用则整块隐藏，避免留下空菜单。
+function syncAdvancedVisibility() {
+  const details = $("#advanced-details");
+  if (!details) return;
+  const anyVisible = ["#prefetch-box", "#diag-box"].some((sel) => {
+    const el = $(sel);
+    return el && !el.hidden;
+  });
+  details.hidden = !anyVisible;
+}
+
 // 诊断入口：默认隐藏，只有 diag.js 成功加载时才显示；开关状态存 localStorage。
 function bindDiagnostics() {
-  const details = $("#diag-details");
   const box = $("#diag-box");
   const toggle = $("#diag-toggle");
   const exportBtn = $("#diag-export");
   const importBtn = $("#diag-import");
   const clearBtn = $("#diag-clear");
   const countEl = $("#diag-count");
-  if (!details || !box || !toggle || !exportBtn || !importBtn || !clearBtn || !countEl) return;
+  if (!box || !toggle || !exportBtn || !importBtn || !clearBtn || !countEl) return;
   const diag = window.RT_DIAG;
   if (!diag) {
-    details.hidden = true;
+    box.hidden = true;
+    syncAdvancedVisibility();
     return;
   }
-  details.hidden = false;
+  box.hidden = false;
+  syncAdvancedVisibility();
   const renderCount = () => {
     const c = diag.count();
     countEl.textContent = "本机 " + c.events + " 条事件" +
@@ -446,9 +490,11 @@ function bindPrefetch() {
   if (!box || !toggle || !wifi) return;
   if (!window.RT_ROM_CACHE) {
     box.hidden = true;
+    syncAdvancedVisibility();
     return;
   }
   box.hidden = false;
+  syncAdvancedVisibility();
   let kill = "on";
   let wifiOnly = "off";
   try {

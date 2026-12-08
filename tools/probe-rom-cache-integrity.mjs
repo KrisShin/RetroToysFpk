@@ -357,6 +357,51 @@ async function main() {
     console.log("ok 8 - fetchBlob flags decoded mismatch");
   }
 
+  // 9) 坏记录：提示文案要说明「缓存已失效」，不能假装命中。
+  {
+    const fake = createFakeIDB();
+    const { mod, context } = loadRomCache(fake);
+    fake.seed(key, { gameId: "game1", size: bytes.length + 1, at: 1, source: "play", blob: new Blob([bytes]), ...sig });
+    context.fetch = async () => makeResponse({ decoded: bytes.length, wire: bytes.length, chunks: [bytes] }).response;
+    const statuses = [];
+    await mod.prepare({ id: "game1" }, "v1", "/rom", { onStatus: (t) => statuses.push(t) });
+    assert.ok(
+      statuses.includes("本地缓存已失效，正在重新下载 ROM…"),
+      "bad record should be reported as invalidated, got: " + statuses.join(" | ")
+    );
+    console.log("ok 9 - bad record status message");
+  }
+
+  // 10) skipRead：跳过已知读不出的记录，直接重下，不重复报「缓存失效」。
+  {
+    const fake = createFakeIDB();
+    const { mod, context } = loadRomCache(fake);
+    const badBlob = {
+      size: bytes.length,
+      slice() {
+        return { arrayBuffer: async () => { throw new Error("blob data missing"); } };
+      },
+    };
+    fake.seed(key, { gameId: "game1", size: bytes.length, at: 1, source: "play", blob: badBlob, ...sig });
+    let fetches = 0;
+    context.fetch = async () => {
+      fetches += 1;
+      return makeResponse({ decoded: bytes.length, wire: bytes.length, chunks: [bytes] }).response;
+    };
+    const statuses = [];
+    const got = await mod.prepare({ id: "game1" }, "v1", "/rom", {
+      skipRead: true,
+      onStatus: (t) => statuses.push(t),
+    });
+    assert.equal(fetches, 1);
+    assert.equal(got.blob.size, bytes.length);
+    assert.ok(
+      !statuses.some((t) => t.indexOf("缓存已失效") >= 0),
+      "skipRead retry should not repeat the invalidated hint"
+    );
+    console.log("ok 10 - skipRead retries download without re-reading blob");
+  }
+
   console.log("\nall rom-cache integrity probes passed");
 }
 

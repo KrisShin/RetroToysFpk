@@ -130,7 +130,7 @@ async function main() {
   ]);
   assert.deepEqual(
     normal.events.map((e) => format(e.loaded, e.total, e.isDecoded)),
-    ["首次缓存 ROM… 33%", "首次缓存 ROM… 67%", "首次缓存 ROM… 100%"]
+    ["正在缓存 ROM… 33%", "正在缓存 ROM… 67%", "正在缓存 ROM… 100%"]
   );
   assert.equal(normal.result.size, 6 * MB);
   console.log("PASS 正常 header：百分比平滑到 100%");
@@ -163,7 +163,7 @@ async function main() {
     { loaded: 1.5 * MB, total: 2 * MB, isDecoded: true },
     { loaded: 3 * MB, total: 0, isDecoded: false },
   ]);
-  assert.equal(format(unreliable.events[0].loaded, unreliable.events[0].total, true), "首次缓存 ROM… 75%");
+  assert.equal(format(unreliable.events[0].loaded, unreliable.events[0].total, true), "正在缓存 ROM… 75%");
   assert.equal(format(unreliable.events[1].loaded, unreliable.events[1].total, false), "正在下载 ROM… 3.0 MB");
   console.log("PASS header 不可信：loaded > total 后立即降级");
 
@@ -178,8 +178,8 @@ async function main() {
   ]);
   assert.equal(format(0, 0, false), "正在下载 ROM… 0.0 MB");
   assert.equal(format(MB, 0, false), "正在下载 ROM… 1.0 MB");
-  assert.equal(format(0, 6 * MB, true), "首次缓存 ROM… 0%");
-  assert.equal(format(6 * MB, 6 * MB, true), "首次缓存 ROM… 100%");
+  assert.equal(format(0, 6 * MB, true), "正在缓存 ROM… 0%");
+  assert.equal(format(6 * MB, 6 * MB, true), "正在缓存 ROM… 100%");
   assert.equal(format(MB, MB, false), "正在下载 ROM… 1.0 MB");
   console.log("PASS 边界：total=0 / loaded=0 / 刚好等于 total");
 
@@ -192,7 +192,7 @@ async function main() {
   });
   assert.deepEqual(
     uncompressedTrusted.events.map((e) => format(e.loaded, e.total, e.isDecoded)),
-    ["首次缓存 ROM… 50%", "首次缓存 ROM… 100%"]
+    ["正在缓存 ROM… 50%", "正在缓存 ROM… 100%"]
   );
   const uncompressedMissing = await collect({
     wire: 3 * MB,

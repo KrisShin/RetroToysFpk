@@ -2038,18 +2038,21 @@ function armMenuPadButton() {
   }, 500);
 }
 
-const START_HINT = "正在自动启动 · 若没有声音，点一下画面即可开启";
+const START_HINT = "正在启动模拟器…";
 
 /**
- * 首次缓存 ROM 的进度文案。loaded 是 fetch 解压后的字节，只有 total 被确认
+ * 缓存 ROM 的进度文案。loaded 是 fetch 解压后的字节，只有 total 被确认
  * 是原始大小时才能算百分比；total 缺失或不可信时按已下载 MB 显示，避免把
  * gzip 压缩长度当分母导致提前显示 100%。
+ *
+ * 文案保持中性、不写「首次」：杀掉飞牛后系统可能清掉 IndexedDB，
+ * 同一台设备再进会重新下载，写「首次」与「缓存失效重下」自相矛盾。
  */
 function formatRomCacheProgress(loaded, total, isDecoded) {
   const safeLoaded = Number.isFinite(loaded) && loaded > 0 ? loaded : 0;
   if (isDecoded && Number.isFinite(total) && total > 0 && safeLoaded <= total) {
     const pct = Math.max(0, Math.min(100, Math.round((safeLoaded / total) * 100)));
-    return `首次缓存 ROM… ${pct}%`;
+    return `正在缓存 ROM… ${pct}%`;
   }
   return `正在下载 ROM… ${(safeLoaded / 1048576).toFixed(1)} MB`;
 }
@@ -2061,17 +2064,93 @@ function showStartHint() {
   const el = document.createElement("div");
   el.id = "start-hint";
   el.className = "start-hint";
-  el.textContent = START_HINT;
+  el.setAttribute("role", "status");
+  el.setAttribute("aria-live", "polite");
+  const text = document.createElement("span");
+  text.className = "start-hint-text";
+  text.textContent = START_HINT;
+  const bar = document.createElement("span");
+  bar.className = "start-hint-bar";
+  bar.hidden = true;
+  const fill = document.createElement("span");
+  fill.className = "start-hint-fill";
+  bar.appendChild(fill);
+  el.append(text, bar);
   stage.appendChild(el);
 }
 
-function setStartHint(text) {
+/**
+ * 全 App 唯一进度提示（固定舞台顶部）。
+ * text 表达当前阶段；只有 pct 有值时才显示进度条，避免百分比和
+ * x.xxMB 两套进度来回切换。重复调用只改文案，不重建节点。
+ */
+function setStartHint(text, pct) {
+  if (!$("#start-hint")) showStartHint();
   const el = $("#start-hint");
-  if (el) el.textContent = text;
+  if (!el) return;
+  const textEl = el.querySelector(".start-hint-text");
+  if (textEl) textEl.textContent = text;
+  else el.textContent = text;
+  const bar = el.querySelector(".start-hint-bar");
+  const fill = el.querySelector(".start-hint-fill");
+  const hasPct = Number.isFinite(pct);
+  if (bar && fill) {
+    bar.hidden = !hasPct;
+    if (hasPct) fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
+  }
 }
 
 function hideStartHint() {
   $("#start-hint")?.remove();
+}
+
+/**
+ * EJS 自带的 .ejs_loading_text（bottom:20px，核心/ROM 下载、解压）不再直接
+ * 展示，但它是「模拟器走到哪一步」的唯一信号：翻译成同一套顶部提示。
+ * 进度数字只在 EJS 自己给出百分比时沿用；MB 文本不展示，避免第二套进度。
+ */
+function ejsStageForText(raw) {
+  const t = String(raw || "").trim();
+  if (!t) return null;
+  const m = /(\d{1,3})\s*%/.exec(t);
+  const pct = m ? Math.max(0, Math.min(100, Number(m[1]))) : null;
+  if (/下载游戏数据|Download Game Data/i.test(t)) {
+    return { text: pct == null ? "正在下载 ROM…" : `正在下载 ROM… ${pct}%`, pct };
+  }
+  if (/下载游戏核心|Download Game Core/i.test(t)) {
+    return { text: pct == null ? "正在加载模拟器核心…" : `正在加载模拟器核心… ${pct}%`, pct };
+  }
+  if (/解压游戏核心|Decompress Game Core/i.test(t)) {
+    return { text: "正在解压模拟器核心…", pct: null };
+  }
+  if (/解压游戏数据|Decompress Game Data/i.test(t)) {
+    return { text: "正在解压 ROM…", pct: null };
+  }
+  if (/正在加载|Loading|启动|Starting/i.test(t)) {
+    return { text: "正在启动模拟器…", pct: null };
+  }
+  return null;
+}
+
+function watchEjsStage() {
+  const root = document.getElementById("game");
+  if (!root) return;
+  const apply = () => {
+    const el = root.querySelector(".ejs_loading_text");
+    if (!el) return;
+    // 真错误优先：撤掉我们的提示，让 EJS 的错误文字单独显示（CSS 已置顶）。
+    if (el.classList.contains("ejs_error_text")) {
+      hideStartHint();
+      return;
+    }
+    if (state.emulatorReady) return;
+    const stage = ejsStageForText(el.textContent || el.innerText);
+    if (stage) setStartHint(stage.text, stage.pct);
+  };
+  try {
+    const mo = new MutationObserver(apply);
+    mo.observe(root, { childList: true, subtree: true, characterData: true });
+  } catch {}
 }
 
 // ---------------------------------------------------------------- 运行时诊断
@@ -2082,11 +2161,32 @@ function installRuntimeDiagnostics() {
   if (typeof window.RT_DIAG === "undefined" || !window.RT_DIAG.isEnabled()) return;
   // 只保留短消息与阶段名，排除 URL / token / 路径。
   const brief = (v) => String(v == null ? "" : v).slice(0, 120);
+  // EJS 已知无害噪声：本地核心文件缺失时的 CDN FAILSAFE 警告、压缩 worker
+  // 的权限 rejection、缺翻译、beta 更新提示、无效按钮名。它们都出现在
+  // ejs_start 前后而游戏照常运行，记成 fatal 会淹没真正的阻断错误。
+  const NOISE_PATTERNS = [
+    "THIS METHOD IS A FAILSAFE",
+    "Permission was denied",
+    "Permission denied",
+    "Translation not found for",
+    "not a valid button",
+    "Using EmulatorJS beta version",
+  ];
+  const isNoise = (s) => NOISE_PATTERNS.some((p) => s.indexOf(p) !== -1);
   let lastFatal = "";
+  let lastNoise = "";
   function fatal(phase, detail) {
-    if (lastFatal === phase + "|" + detail) return;
-    lastFatal = phase + "|" + detail;
-    window.RT_DIAG.log("ejs_fatal", { phase: brief(phase), detail: brief(detail), gameId });
+    const d = brief(detail);
+    if (isNoise(d)) {
+      const sig = phase + "|" + d;
+      if (lastNoise === sig) return;
+      lastNoise = sig;
+      window.RT_DIAG.log("ejs_noise", { phase: brief(phase), detail: d, gameId });
+      return;
+    }
+    if (lastFatal === phase + "|" + d) return;
+    lastFatal = phase + "|" + d;
+    window.RT_DIAG.log("ejs_fatal", { phase: brief(phase), detail: d, gameId });
   }
 
   // EJS 在 loader.js 里检查 typeof window.EJS_ready === "function"。
@@ -2660,43 +2760,110 @@ async function boot() {
   let emuGameUrl = romApiUrl;
   let emuGameName = state.game.name;
   let emuGameData = null;
+  const diagLog = (type, data) => {
+    if (window.RT_DIAG && window.RT_DIAG.isEnabled()) window.RT_DIAG.log(type, data);
+  };
+  const romCacheOpts = {
+    onStatus: (text) => setStartHint(text),
+    onProgress: (loaded, total, isDecoded) => {
+      const text = formatRomCacheProgress(loaded, total, isDecoded);
+      // 只有文案里确实带百分比时才画进度条；MB 阶段保持阶段文字。
+      const m = /(\d+)%$/.exec(text);
+      setStartHint(text, m ? Number(m[1]) : null);
+    },
+  };
+  const toArrayBuffer = async (blob) => {
+    setStartHint("正在把 ROM 交给模拟器…");
+    const buf = await blob.arrayBuffer();
+    setStartHint("正在启动模拟器…");
+    return buf;
+  };
   if (wantRomCache) {
+    let cached = null;
+    let prepareError = null;
     try {
-      const cached = await RT_ROM_CACHE.prepare(state.game, romVersion, romApiUrl, {
-        onStatus: setStartHint,
-        onProgress: (loaded, total, isDecoded) => {
-          setStartHint(formatRomCacheProgress(loaded, total, isDecoded));
-        },
-      });
-      // prepare() 结束即按实际缓存字节数补一帧「100%」：即使服务端
-      // 未给 X-Retro-Rom-Size，也让用户看到下载确实完成，而不是卡在 50%。
-      if (cached && cached.blob) setStartHint(formatRomCacheProgress(cached.blob.size, cached.blob.size, true));
-      if (cached && cached.blob) {
-        if (window.RT_DIAG && window.RT_DIAG.isEnabled()) {
-          window.RT_DIAG.log("rom_handoff", {
-            phase: "arraybuffer",
-            result: "ok",
-            size: cached.blob.size,
-            gameId,
-          });
-        }
-        emuGameData = await cached.blob.arrayBuffer();
-        // 名字补扩展名：EJS 用 EJS_gameName 当 ROM 文件名做核心/压缩检测。
-        if (state.game.ext) emuGameName = `${state.game.name}.${state.game.ext}`;
-      } else if (!(cached && cached.oversize)) {
-        setStartHint(START_HINT);
-      }
+      cached = await RT_ROM_CACHE.prepare(state.game, romVersion, romApiUrl, romCacheOpts);
     } catch (err) {
+      prepareError = err;
       console.warn("[rom-cache] 准备缓存失败，回退直连", err);
-      if (window.RT_DIAG && window.RT_DIAG.isEnabled()) {
-        window.RT_DIAG.log("rom_handoff", {
+      diagLog("rom_handoff", {
+        phase: "prepare",
+        result: "failed",
+        reason: "download_failed",
+        detail: String((err && err.message) || err).slice(0, 120),
+        gameId,
+      });
+    }
+    if (cached && cached.blob) {
+      // 不再补「100%」帧：下载块到达不均匀时最后一帧可能只到 52%，
+      // 强行补 100% 正是老大看到的跳变；prepare 结束直接切阶段文字。
+      try {
+        emuGameData = await toArrayBuffer(cached.blob);
+        diagLog("rom_handoff", {
           phase: "arraybuffer",
-          result: "fallback_url",
+          result: "ok",
+          size: emuGameData.byteLength,
+          gameId,
+        });
+      } catch (err) {
+        // 典型：iOS 冷启动后 IDB 里的 Blob 变 detached，指纹还在但读不出。
+        // 先绕过缓存重新下载（返回内存 Blob，不依赖 IDB），仍失败才回退 URL。
+        diagLog("rom_handoff", {
+          phase: "arraybuffer",
+          result: "failed",
+          reason: "blob_unreadable",
           detail: String((err && err.message) || err).slice(0, 120),
           gameId,
         });
+        console.warn("[rom-cache] Blob 读取失败，跳过缓存重下", err);
+        setStartHint("本地缓存读取失败，正在重新下载 ROM…");
+        try {
+          const retry = await RT_ROM_CACHE.prepare(
+            state.game, romVersion, romApiUrl,
+            Object.assign({ skipRead: true }, romCacheOpts)
+          );
+          if (retry && retry.blob) {
+            emuGameData = await toArrayBuffer(retry.blob);
+            diagLog("rom_handoff", {
+              phase: "retry",
+              result: "ok",
+              size: emuGameData.byteLength,
+              gameId,
+            });
+          } else {
+            diagLog("rom_handoff", { phase: "retry", result: "failed", reason: "no_blob", gameId });
+          }
+        } catch (err2) {
+          diagLog("rom_handoff", {
+            phase: "retry",
+            result: "failed",
+            reason: "download_failed",
+            detail: String((err2 && err2.message) || err2).slice(0, 120),
+            gameId,
+          });
+        }
       }
-      setStartHint(START_HINT);
+      if (emuGameData) {
+        // 名字补扩展名：EJS 用 EJS_gameName 当 ROM 文件名做核心/压缩检测。
+        if (state.game.ext) emuGameName = `${state.game.name}.${state.game.ext}`;
+      } else {
+        diagLog("rom_handoff", {
+          phase: "fallback_url",
+          result: "fallback_url",
+          reason: "arraybuffer_failed",
+          gameId,
+        });
+        setStartHint("本地缓存不可用，交给模拟器直接读取 ROM…");
+      }
+    } else if (!(cached && cached.oversize)) {
+      // prepare 失败/中止：EJS 会用自己的下载器再取一次。
+      diagLog("rom_handoff", {
+        phase: "fallback_url",
+        result: "fallback_url",
+        reason: prepareError ? "prepare_failed" : "prepare_empty",
+        gameId,
+      });
+      setStartHint("正在交给模拟器直接读取 ROM…");
     }
   }
 
@@ -2786,7 +2953,10 @@ async function boot() {
       .catch(() => {});
   }
 
-  // 载入运行时
+  // 载入运行时之前挂上阶段翻译：EJS 自己的底部加载文字全部隐藏，
+  // 由同一套顶部提示显示「下载/解压核心、下载 ROM、启动」。
+  watchEjsStage();
+
   const script = document.createElement("script");
   script.src = "emulatorjs/loader.js";
   script.onerror = () => showStageMsg("模拟器运行库加载失败，请检查应用文件是否完整。");
