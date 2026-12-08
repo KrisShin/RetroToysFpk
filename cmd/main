@@ -25,33 +25,62 @@ SAVE_DIR="${SHARES[1]:-}"
 [ -n "${ROM_DIR}" ] || ROM_DIR="${TRIM_APPDEST}/../share/roms"
 [ -n "${SAVE_DIR}" ] || SAVE_DIR="${TRIM_APPDEST}/../share/saves"
 
-# 1.1.5：ROM 根目录列表。SHARES[0] 与 RETRO_ROM_DIRS（冒号分隔）合并，
+# 1.1.5：ROM 根目录列表。按以下顺序合并（去空、去重、保序）：
+#   1) SHARES[0]（默认共享目录）
+#   2) RETRO_ROM_DIRS（原有追加挂载目录）
+#   3) TRIM_DATA_ACCESSIBLE_PATHS（应用中心「授权目录」，冒号分隔）
 # 传给 server.js 的 ROM_DIRS 按 path.delimiter 拆分，支持扫描多个用户挂载/共享目录。
-# SHARES[1] 仅作存档目录，绝不加入 ROM 扫描，避免存档被识别为 ROM。
+# SHARES[1]（SAVE_DIR）仅作存档目录，绝不加入 ROM 扫描，避免存档被识别为 ROM；
+# 授权目录里若混入 SAVE_DIR 同样必须剔除。
 ROM_DIRS="${ROM_DIR}"
+# 与 ROM_DIRS 对齐的来源标记，仅用于启动日志区分路径来源。
+ROM_DIR_LIST=("${ROM_DIR}")
+ROM_SRC_LIST=("default")
+
+# 去掉冗余尾斜杠后再比较/合并，避免 "/a/b/" 与 "/a/b" 被当成两个根目录。
+strip_trailing_slash() {
+    local p="$1"
+    while [ "${#p}" -gt 1 ] && [ "${p%/}" != "${p}" ]; do
+        p="${p%/}"
+    done
+    printf '%s' "${p}"
+}
+
+# 追加一个 ROM 根目录：空值跳过，已存在跳过，保持声明顺序。
+add_rom_dir() {
+    local part="$1" src="$2"
+    [ -n "${part}" ] || return 0
+    case ":${ROM_DIRS}:" in
+        *":${part}:"*) return 0 ;;
+    esac
+    ROM_DIRS="${ROM_DIRS}:${part}"
+    ROM_DIR_LIST+=("${part}")
+    ROM_SRC_LIST+=("${src}")
+}
+
 if [ -n "${RETRO_ROM_DIRS:-}" ]; then
-    # 逐段去空，兼容首尾/连续冒号；重复目录去重，保持声明顺序。
-    extra=""
     old_ifs="${IFS}"
     IFS=':'
     for part in ${RETRO_ROM_DIRS}; do
-        [ -n "${part}" ] || continue
-        case ":${ROM_DIRS}:" in
-            *":${part}:"*) continue ;;
-        esac
-        case ":${extra}:" in
-            *":${part}:"*) continue ;;
-        esac
-        if [ -n "${extra}" ]; then
-            extra="${extra}:${part}"
-        else
-            extra="${part}"
-        fi
+        add_rom_dir "${part}" "retro"
     done
     IFS="${old_ifs}"
-    if [ -n "${extra}" ]; then
-        ROM_DIRS="${ROM_DIRS}:${extra}"
-    fi
+fi
+
+if [ -n "${TRIM_DATA_ACCESSIBLE_PATHS:-}" ]; then
+    save_norm="$(strip_trailing_slash "${SAVE_DIR}")"
+    old_ifs="${IFS}"
+    IFS=':'
+    for part in ${TRIM_DATA_ACCESSIBLE_PATHS}; do
+        [ -n "${part}" ] || continue
+        part_norm="$(strip_trailing_slash "${part}")"
+        # 红线：存档目录绝不能作为 ROM 扫描根。
+        if [ "${part_norm}" = "${save_norm}" ]; then
+            continue
+        fi
+        add_rom_dir "${part_norm}" "auth"
+    done
+    IFS="${old_ifs}"
 fi
 
 log_msg() {
@@ -160,23 +189,21 @@ start_process() {
     cleanup_socket
 
     log_msg "Starting RetroToys ..."
-    log_msg "env: TRIM_APPDEST=${TRIM_APPDEST:-} TRIM_PKGVAR=${TRIM_PKGVAR:-} TRIM_DATA_SHARE_PATHS=${TRIM_DATA_SHARE_PATHS:-<unset>} RETRO_ROM_DIRS=${RETRO_ROM_DIRS:-<unset>}"
+    log_msg "env: TRIM_APPDEST=${TRIM_APPDEST:-} TRIM_PKGVAR=${TRIM_PKGVAR:-} TRIM_DATA_SHARE_PATHS=${TRIM_DATA_SHARE_PATHS:-<unset>} TRIM_DATA_ACCESSIBLE_PATHS=${TRIM_DATA_ACCESSIBLE_PATHS:-<unset>} RETRO_ROM_DIRS=${RETRO_ROM_DIRS:-<unset>}"
     log_msg "links: rom=${ROM_DIR} saves=${SAVE_DIR} data=${DATA_DIR} www=${WWW_DIR}"
-    # 1.1.5：打印每个 ROM 根目录及用途，便于确认用户挂载目录是否被扫描。
-    old_ifs="${IFS}"
-    IFS=':'
-    idx=0
-    for romroot in ${ROM_DIRS}; do
+    # 1.1.5：统一遍历合并后的 ROM 根目录，逐条标注来源，便于确认授权目录是否生效。
+    for i in "${!ROM_DIR_LIST[@]}"; do
+        romroot="${ROM_DIR_LIST[$i]}"
         [ -n "${romroot}" ] || continue
-        idx=$((idx + 1))
-        if [ "${idx}" -eq 1 ]; then
-            log_msg "rom-root[${idx}]=${romroot} (from TRIM_DATA_SHARE_PATHS[0] / 默认共享目录)"
-        else
-            log_msg "rom-root[${idx}]=${romroot} (from RETRO_ROM_DIRS 追加挂载目录)"
-        fi
+        case "${ROM_SRC_LIST[$i]}" in
+            default) src_label="from TRIM_DATA_SHARE_PATHS[0] / 默认共享目录" ;;
+            retro)   src_label="from RETRO_ROM_DIRS 追加挂载目录" ;;
+            auth)    src_label="from TRIM_DATA_ACCESSIBLE_PATHS 应用中心授权目录" ;;
+            *)       src_label="from ${ROM_SRC_LIST[$i]}" ;;
+        esac
+        log_msg "rom-root[$((i + 1))]=${romroot} (${src_label})"
     done
-    IFS="${old_ifs}"
-    log_msg "saves-root=${SAVE_DIR} (from TRIM_DATA_SHARE_PATHS[1]，仅存档，不参与 ROM 扫描)"
+    log_msg "saves-root=${SAVE_DIR} (from TRIM_DATA_SHARE_PATHS[1]，仅存档，不参与 ROM 扫描；授权目录中的同路径已剔除)"
     log_msg "runtime: node=${NODE_BIN} ($("${NODE_BIN}" --version 2>/dev/null || echo unknown)) uid=$(id -u) socket=${SOCKET_PATH} gateway=${GATEWAY_PREFIX}"
 
     (

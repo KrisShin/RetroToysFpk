@@ -59,9 +59,11 @@ const APP_VERSION = process.env.TRIM_APPVER || "dev";
 const ROM_GZIP_ENABLED = process.env.RETROTOYS_ROM_GZIP !== "0";
 const ROM_GZIP_MIN_SIZE = 64 * 1024;              // 小于 64KB 不压缩
 const ROM_GZIP_MAX_SIZE = 64 * 1024 * 1024;       // 与前端单文件缓存上限一致
-const ROM_GZIP_LEVEL = 6;
+const ROM_GZIP_LEVEL = 9;
+// 压缩产物放共享目录（SAVE_DIR）：飞牛重装/升级 fpk 会清空 TRIM_PKGVAR（DATA_DIR），
+// 共享目录不会，避免下次重新下载时整库重压。RETROTOYS_ROM_GZIP_DIR 保留覆盖能力。
 const ROM_GZIP_CACHE_DIR = path.resolve(
-  process.env.RETROTOYS_ROM_GZIP_DIR || path.join(DATA_DIR, "cache", "rom-gzip")
+  process.env.RETROTOYS_ROM_GZIP_DIR || path.join(SAVE_DIR, ".retrotoys", "rom-gzip")
 );
 const ROM_GZIP_SKIP_EXT = new Set([
   ".zip", ".7z", ".chd", ".cso", ".gz", ".adz", ".lha", ".rar", ".dms",
