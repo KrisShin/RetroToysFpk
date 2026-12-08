@@ -23,6 +23,7 @@
     "hit", "miss", "deleted", "reason", "writeError", "elapsedMs",
     "source", "wantRomCache", "touched", "size", "at", "before", "after",
     "error", "from", "to", "count", "candidates", "skipped", "budget",
+    "plays", "score", "favorite",
   ];
   var FIELD_SET = {};
   for (var i = 0; i < FIELD_KEYS.length; i++) FIELD_SET[FIELD_KEYS[i]] = true;

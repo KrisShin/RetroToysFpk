@@ -27,6 +27,14 @@
   var PREFETCH_HOME_DELAY_MS = 5000;
   var PREFETCH_PLAY_DELAY_MS = 10000;
 
+  // 分桶候选（阶段三）：最近桶 + 高频桶，收藏保底，其余按分数补足。
+  var BUCKET_SIZE = 6;
+  var PLAYS_CAP = 20;
+  var RECENCY_DAYS = 30;
+  var DAY_MS = 86400000;
+  var FAV_SLOTS = 1;
+  var FAV_SLOTS_WHEN_MANY = 2;
+
   var KILL_KEY = "retrotoys.romPrefetch";
   var WIFI_KEY = "retrotoys.romPrefetchWifiOnly";
   var RECENT_KEY = "retrotoys.recentGames";
@@ -437,33 +445,185 @@
     return typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id);
   }
 
-  /** Phase 2 的简单候选：recent 前 10 + favorites 保底 1–2（Phase 3 会替换为分桶）。 */
-  function pickCandidates(recent, favorites, excludeIds) {
+  function toMs(v) {
+    if (typeof v === "string") {
+      var parsed = Date.parse(v);
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    var n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  /**
+   * 分桶候选（阶段三）。
+   *
+   *  - 桶 A：recent 按 at 降序取前 6；
+   *  - 桶 B：recent 中 plays>0 按 plays 降序、at 降序取前 6；
+   *  - A 优先、B 补充去重得到 base，超过 10 个时按分数保留；
+   *  - 收藏保底 1 个（收藏总数 ≥4 时 2 个），不足 10 个再按分数补足；
+   *  - 分数：min(plays,20)/20*4 + 30 天线性新鲜度*6；
+   *    仅收藏条目：0.5 + 7 天内 +1.0。
+   *
+   * 返回 { ids, reasons, details }；details 供诊断记录 score/plays/at/favorite。
+   * 兼容旧调用：pickCandidates(recent, favorites, excludeIds, now)。
+   */
+  function pickCandidates(recentOrOpts, favoritesArg, excludeIdsArg, nowArg) {
+    var opts = recentOrOpts && !Array.isArray(recentOrOpts) && typeof recentOrOpts === "object"
+      ? recentOrOpts
+      : { recent: recentOrOpts, favorites: favoritesArg, excludeIds: excludeIdsArg, now: nowArg };
     var exclude = {};
-    (excludeIds || []).forEach(function (id) { exclude[String(id)] = true; });
-    var out = [];
-    var seen = {};
-    function add(id, reason) {
-      if (!validId(id) || seen[id] || exclude[id]) return;
-      seen[id] = true;
-      out.push({ id: id, reason: reason });
-    }
-    var favIds = [];
-    (favorites || []).forEach(function (f) {
-      if (f && validId(f.id) && !favIds.includes(f.id)) favIds.push(f.id);
+    (opts.excludeIds || []).forEach(function (id) { exclude[String(id)] = true; });
+    var now = Number.isFinite(opts.now) ? opts.now : Date.now();
+
+    var recentById = {};
+    var recentList = [];
+    (Array.isArray(opts.recent) ? opts.recent : []).forEach(function (r) {
+      if (!r || !validId(r.id) || exclude[r.id] || recentById[r.id]) return;
+      var plays = Math.floor(Number(r.plays));
+      if (!Number.isFinite(plays) || plays < 0) plays = 0;
+      if (plays > 1000000) plays = 1000000;
+      var at = Number(r.at);
+      if (!Number.isFinite(at) || at < 0) at = 0;
+      var item = { id: r.id, at: at, plays: plays };
+      recentById[r.id] = item;
+      recentList.push(item);
     });
-    // 收藏保底：收藏数 ≥4 给 2 个名额，否则 1 个；不足则由 recent 补满。
-    var favQuota = favIds.length >= 4 ? 2 : (favIds.length ? 1 : 0);
-    for (var i = 0; i < favIds.length && favQuota > 0; i++) {
-      var before = out.length;
-      add(favIds[i], "favorite");
-      if (out.length > before) favQuota--;
-    }
-    (recent || []).forEach(function (r) {
-      if (out.length >= PREFETCH_MAX) return;
-      add(r && r.id, "recent");
+
+    var favById = {};
+    var favList = [];
+    (Array.isArray(opts.favorites) ? opts.favorites : []).forEach(function (f) {
+      if (!f || !validId(f.id) || exclude[f.id] || favById[f.id]) return;
+      var item = { id: f.id, addedAt: toMs(f.addedAt) };
+      favById[f.id] = item;
+      favList.push(item);
     });
-    return out.slice(0, PREFETCH_MAX);
+
+    function scoreOf(id) {
+      var r = recentById[id];
+      if (r) {
+        var recency = Math.max(0, Math.min(1, 1 - Math.max(0, now - r.at) / (RECENCY_DAYS * DAY_MS)));
+        return Math.min(r.plays, PLAYS_CAP) / PLAYS_CAP * 4 + recency * 6;
+      }
+      var f = favById[id];
+      if (f) {
+        var age = now - f.addedAt;
+        return 0.5 + (age >= 0 && age <= 7 * DAY_MS ? 1.0 : 0);
+      }
+      return 0;
+    }
+
+    function atOf(id) {
+      if (recentById[id]) return recentById[id].at;
+      if (favById[id]) return favById[id].addedAt;
+      return 0;
+    }
+
+    function cmpScore(a, b) {
+      var sa = scoreOf(a);
+      var sb = scoreOf(b);
+      if (sb !== sa) return sb - sa;
+      var aa = atOf(a);
+      var ab = atOf(b);
+      if (ab !== aa) return ab - aa;
+      return a < b ? -1 : (a > b ? 1 : 0);
+    }
+
+    var bucketA = recentList.slice().sort(function (a, b) {
+      return b.at - a.at || b.plays - a.plays || (a.id < b.id ? -1 : 1);
+    }).slice(0, BUCKET_SIZE);
+    var bucketB = recentList.filter(function (x) { return x.plays > 0; }).sort(function (a, b) {
+      return b.plays - a.plays || b.at - a.at || (a.id < b.id ? -1 : 1);
+    }).slice(0, BUCKET_SIZE);
+
+    var base = [];
+    var baseSeen = {};
+    function addBase(id, reason) {
+      if (baseSeen[id]) return;
+      baseSeen[id] = true;
+      base.push({ id: id, reason: reason });
+    }
+    bucketA.forEach(function (x) { addBase(x.id, "recent"); });
+    bucketB.forEach(function (x) { addBase(x.id, "plays"); });
+
+    // A+B 最多 12 个，超过 10 个时保留分数最高的，仍维持 A 优先顺序。
+    if (base.length > PREFETCH_MAX) {
+      var keep = {};
+      base.slice().sort(function (a, b) { return cmpScore(a.id, b.id); })
+        .slice(0, PREFETCH_MAX)
+        .forEach(function (x) { keep[x.id] = true; });
+      base = base.filter(function (x) { return keep[x.id]; });
+    }
+
+    var selected = base.slice();
+    var selectedSeen = {};
+    selected.forEach(function (x) { selectedSeen[x.id] = true; });
+
+    function favCount() {
+      var n = 0;
+      selected.forEach(function (x) { if (favById[x.id]) n++; });
+      return n;
+    }
+
+    // 收藏保底：当前选中不足名额时，优先替换分数最低的非收藏条目。
+    var favSlots = favList.length >= 4 ? FAV_SLOTS_WHEN_MANY : (favList.length ? FAV_SLOTS : 0);
+    var need = Math.max(0, favSlots - favCount());
+    var favCandidates = favList.filter(function (f) { return !selectedSeen[f.id]; })
+      .sort(function (a, b) { return cmpScore(a.id, b.id); });
+    for (var fi = 0; fi < favCandidates.length && need > 0; fi++) {
+      var fav = favCandidates[fi];
+      if (selected.length < PREFETCH_MAX) {
+        selected.push({ id: fav.id, reason: "favorite" });
+        selectedSeen[fav.id] = true;
+        need--;
+        continue;
+      }
+      var victim = -1;
+      var victimScore = Infinity;
+      for (var si = 0; si < selected.length; si++) {
+        var sid = selected[si].id;
+        if (favById[sid]) continue;
+        var score = scoreOf(sid);
+        if (score < victimScore) {
+          victimScore = score;
+          victim = si;
+        }
+      }
+      if (victim < 0) break;
+      delete selectedSeen[selected[victim].id];
+      selected[victim] = { id: fav.id, reason: "favorite" };
+      selectedSeen[fav.id] = true;
+      need--;
+    }
+
+    // 补足到 10：剩余 recent + favorites 按分数、at、id 排序。
+    var pool = [];
+    recentList.forEach(function (r) {
+      if (!selectedSeen[r.id]) pool.push(r.id);
+    });
+    favList.forEach(function (f) {
+      if (!selectedSeen[f.id]) pool.push(f.id);
+    });
+    pool.sort(cmpScore);
+    for (var pi = 0; pi < pool.length && selected.length < PREFETCH_MAX; pi++) {
+      selected.push({ id: pool[pi], reason: "fill" });
+      selectedSeen[pool[pi]] = true;
+    }
+
+    var details = selected.map(function (x) {
+      var r = recentById[x.id] || null;
+      var f = favById[x.id] || null;
+      return {
+        id: x.id,
+        reason: x.reason,
+        score: Math.round(scoreOf(x.id) * 100) / 100,
+        plays: r ? r.plays : 0,
+        at: r ? r.at : (f ? f.addedAt : 0),
+        favorite: !!f,
+      };
+    });
+    var reasons = {};
+    details.forEach(function (d) { reasons[d.id] = d.reason; });
+    return { ids: details.map(function (d) { return d.id; }), reasons: reasons, details: details };
   }
 
   async function loadRecent() {
@@ -543,7 +703,8 @@
       var recent = await loadRecent();
       if (signal && signal.aborted) return;
       var favorites = await loadFavorites(apiBase, signal);
-      var picks = pickCandidates(recent, favorites, excludeIds);
+      var picked = pickCandidates({ recent: recent, favorites: favorites, excludeIds: excludeIds, now: Date.now() });
+      var picks = picked.details;
       stats0.candidates = picks.length;
       diag("prefetch_start", { source: reason, count: picks.length });
 
@@ -583,7 +744,11 @@
         var size = Number(item.size) || 0;
         diag("prefetch_candidate", {
           gameId: pick.id,
-          source: pick.reason,
+          reason: pick.reason,
+          score: pick.score,
+          plays: pick.plays,
+          at: pick.at,
+          favorite: pick.favorite,
           size: size,
           romVersion: item.romVersion,
         });

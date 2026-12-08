@@ -490,36 +490,58 @@ function fmtTime(ms) {
 // ---------------------------------------------------------------- 最近游玩记录
 
 const RECENT_KEY = "retrotoys.recentGames"; // 旧版本遗留键，prefs.js 会迁移
-const RECENT_MAX = 20;
+const RECENT_REMOVED_KEY = "retrotoys.recentGamesRemoved";
+const RECENT_MAX = 50;
 
-/** 真正进入游戏时记一条；同一游戏去重后置顶，最多 20 条。 */
+/**
+ * 真正进入游戏时记一条；同一游戏去重后置顶，最多 50 条。
+ * plays 表示累计启动次数，服务端按 id 取 max 合并，冲突时最多丢一次 +1。
+ */
 function recordRecentGame() {
   if (!state.game?.id) return;
+  const id = state.game.id;
+  const now = Date.now();
   try {
     let list = [];
+    let removedRaw = null;
     if (window.RT_PREFS) {
       list = RT_PREFS.get("recentGames") || [];
-      if (!Array.isArray(list)) list = [];
-      list = list.filter((x) => x && x.id !== state.game.id);
-      list.unshift({
-        id: state.game.id,
-        name: state.game.name,
-        systemLabel: state.system?.label || state.game.systemLabel || "",
-        at: Date.now(),
-      });
-      RT_PREFS.set("recentGames", list.slice(0, RECENT_MAX));
-      return;
+      removedRaw = RT_PREFS.get("recentGamesRemoved");
+    } else {
+      try { list = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]"); } catch {}
+      try { removedRaw = JSON.parse(localStorage.getItem(RECENT_REMOVED_KEY) || "null"); } catch {}
     }
-    try { list = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]"); } catch {}
     if (!Array.isArray(list)) list = [];
-    list = list.filter((x) => x && x.id !== state.game.id);
-    list.unshift({
-      id: state.game.id,
+
+    // 老数据没有 plays 字段时按 0 次处理，本次启动后变成 1。
+    const existing = list.find((x) => x && x.id === id);
+    const prevPlays = existing && Number.isFinite(Number(existing.plays))
+      ? Math.max(0, Math.floor(Number(existing.plays)))
+      : 0;
+    const next = [{
+      id,
       name: state.game.name,
       systemLabel: state.system?.label || state.game.systemLabel || "",
-      at: Date.now(),
-    });
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX)));
+      at: now,
+      plays: prevPlays + 1,
+    }, ...list.filter((x) => x && x.id !== id)].slice(0, RECENT_MAX);
+
+    if (window.RT_PREFS) {
+      RT_PREFS.set("recentGames", next);
+      // 重新游玩意味着这条记录“复活”，必须清掉删除墓碑，否则服务端合并时会被过滤。
+      if (Array.isArray(removedRaw)) {
+        RT_PREFS.set("recentGamesRemoved", removedRaw.filter((x) => x !== id).slice(0, RECENT_MAX));
+      }
+    } else {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      if (Array.isArray(removedRaw)) {
+        localStorage.setItem(
+          RECENT_REMOVED_KEY,
+          JSON.stringify(removedRaw.filter((x) => x !== id).slice(0, RECENT_MAX))
+        );
+      }
+    }
+    if (window.RT_DIAG) RT_DIAG.log("recent_record", { gameId: id, plays: next[0].plays, at: now });
   } catch {}
 }
 

@@ -1202,13 +1202,17 @@ const CANVAS_SCALE_MIN = 0.5;
 const CANVAS_SCALE_MAX = 1;
 
 function prefsDefaults() {
-  return { recentGames: [], padLayout: {}, canvasAdjust: {} };
+  return { recentGames: [], recentGamesRemoved: [], padLayout: {}, canvasAdjust: {} };
 }
 
 function clampNum(v, min, max, fallback) {
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
+}
+
+function clampInt(v, min, max, fallback) {
+  return Math.trunc(clampNum(v, min, max, fallback));
 }
 
 /** 只保留已知字段与合法数值，避免把客户端任意 JSON 原样写盘。 */
@@ -1229,9 +1233,24 @@ function sanitizePrefs(input, base) {
         name: typeof item.name === "string" ? item.name.slice(0, 200) : "",
         systemLabel: typeof item.systemLabel === "string" ? item.systemLabel.slice(0, 40) : "",
         at: clampNum(item.at, 0, Number.MAX_SAFE_INTEGER, 0),
+        plays: clampInt(item.plays, 0, 1000000, 0),
       });
     }
     next.recentGames = list;
+  }
+
+  if (Array.isArray(input.recentGamesRemoved)) {
+    const removed = [];
+    const seen = new Set();
+    for (const value of input.recentGamesRemoved) {
+      if (removed.length >= 50) break;
+      if (typeof value !== "string") continue;
+      const id = value.slice(0, 64);
+      if (!/^[a-zA-Z0-9_-]+$/.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      removed.push(id);
+    }
+    next.recentGamesRemoved = removed;
   }
 
   for (const field of ["padLayout", "canvasAdjust"]) {
@@ -1270,6 +1289,64 @@ function sanitizePrefs(input, base) {
   return next;
 }
 
+/**
+ * 跨设备合并最近游玩。
+ * - 墓碑中的 id 从 base 中剔除；incoming 显式重新出现的 id 视为重新游玩，
+ *   清除对应墓碑（play.js 也会主动清，这里兜底旧客户端）。
+ * - 同 id：plays / at 取 max，展示字段取 at 更大的一方，at 相同取 incoming。
+ * - 输出按 at 降序、plays 降序，最多 50 条。
+ */
+function mergeRecentGames(baseList, incomingList, removedList) {
+  const incomingIds = new Set(
+    (Array.isArray(incomingList) ? incomingList : [])
+      .map((item) => (item && item.id) || "")
+      .filter(Boolean)
+  );
+  const removedSet = new Set(
+    (Array.isArray(removedList) ? removedList : []).filter((id) => !incomingIds.has(id))
+  );
+  const map = new Map();
+
+  function take(item) {
+    if (!item || typeof item !== "object") return;
+    const id = String(item.id || "");
+    if (!id || removedSet.has(id)) return;
+    const at = clampNum(item.at, 0, Number.MAX_SAFE_INTEGER, 0);
+    const plays = clampInt(item.plays, 0, 1000000, 0);
+    const name = typeof item.name === "string" ? item.name.slice(0, 200) : "";
+    const systemLabel = typeof item.systemLabel === "string" ? item.systemLabel.slice(0, 40) : "";
+    const prev = map.get(id);
+    if (!prev) {
+      map.set(id, { id, name, systemLabel, at, plays });
+      return;
+    }
+    // at 更大的一方提供 name/systemLabel；at 相同由后写入的 incoming 覆盖。
+    const later = at >= prev.at ? item : prev;
+    map.set(id, {
+      id,
+      name: typeof later.name === "string" ? later.name.slice(0, 200) : prev.name,
+      systemLabel: typeof later.systemLabel === "string" ? later.systemLabel.slice(0, 40) : prev.systemLabel,
+      at: Math.max(prev.at, at),
+      plays: Math.max(prev.plays, plays),
+    });
+  }
+
+  for (const item of baseList || []) take(item);
+  for (const item of incomingList || []) take(item);
+
+  const list = Array.from(map.values())
+    .sort((a, b) => b.at - a.at || b.plays - a.plays)
+    .slice(0, 50);
+
+  const keptIds = new Set(list.map((item) => item.id));
+  const removed = [];
+  for (const id of removedSet) {
+    if (removed.length >= 50) break;
+    if (!keptIds.has(id)) removed.push(id);
+  }
+  return { list, removed };
+}
+
 route("GET", "/api/prefs", async (req, res) => {
   const user = currentUser(req);
   const saved = sanitizePrefs(await readUserJSON(user, "prefs", {}), prefsDefaults());
@@ -1279,9 +1356,17 @@ route("GET", "/api/prefs", async (req, res) => {
 route("POST", "/api/prefs", async (req, res) => {
   const user = currentUser(req);
   const body = await readJSONBody(req, 512 * 1024);
+  const raw = body && body.prefs !== undefined ? body.prefs : body;
   const base = sanitizePrefs(await readUserJSON(user, "prefs", {}), prefsDefaults());
-  const next = sanitizePrefs(body && body.prefs !== undefined ? body.prefs : body, base);
-  // 只写有变化的字段由 sanitizePrefs 的浅合并语义保证：缺省字段沿用旧值。
+  const next = sanitizePrefs(raw, base);
+  // 最近游玩按 id 合并，避免两台设备互相覆盖 plays/at；其他字段仍是浅合并。
+  if (raw && typeof raw === "object" && !Array.isArray(raw) &&
+      (Array.isArray(raw.recentGames) || Array.isArray(raw.recentGamesRemoved))) {
+    const incoming = Array.isArray(raw.recentGames) ? next.recentGames : [];
+    const merged = mergeRecentGames(base.recentGames, incoming, next.recentGamesRemoved);
+    next.recentGames = merged.list;
+    next.recentGamesRemoved = merged.removed;
+  }
   await writeUserJSON(user, "prefs", next);
   sendJSON(res, 200, { ok: true, prefs: next });
 });

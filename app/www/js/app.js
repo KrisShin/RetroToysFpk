@@ -74,7 +74,8 @@ async function fetchJSON(path, opts) {
 // 记录由 play.js 在游戏真正启动时写入；首页只负责读取与排序。
 // 数据经 js/prefs.js 同步到 NAS（升级/重装应用不丢），localStorage 仅作缓存。
 const RECENT_KEY = "retrotoys.recentGames"; // 旧版本遗留键，prefs.js 会迁移
-const RECENT_MAX = 20;
+const RECENT_REMOVED_KEY = "retrotoys.recentGamesRemoved";
+const RECENT_MAX = 50;
 
 function readRecent() {
   try {
@@ -86,11 +87,35 @@ function readRecent() {
   }
 }
 
-function writeRecent(list) {
+/**
+ * 写回最近游玩，可同时上报删除墓碑。
+ * 墓碑只增不减地 union（新删除的优先保留），同一 id 再次游玩时会由 play.js 清除。
+ */
+function writeRecent(list, removedIds) {
   const next = list.slice(0, RECENT_MAX);
+  let existing = [];
   try {
-    if (window.RT_PREFS) RT_PREFS.set("recentGames", next);
-    else localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    if (window.RT_PREFS) existing = RT_PREFS.get("recentGamesRemoved") || [];
+    else existing = JSON.parse(localStorage.getItem(RECENT_REMOVED_KEY) || "[]");
+  } catch {}
+  if (!Array.isArray(existing)) existing = [];
+  const removed = [];
+  const seen = new Set();
+  const incoming = Array.isArray(removedIds) ? removedIds : [];
+  for (const id of [...incoming, ...existing]) {
+    if (typeof id !== "string" || !id || seen.has(id)) continue;
+    seen.add(id);
+    removed.push(id);
+    if (removed.length >= RECENT_MAX) break;
+  }
+  try {
+    if (window.RT_PREFS) {
+      RT_PREFS.set("recentGames", next);
+      RT_PREFS.set("recentGamesRemoved", removed);
+    } else {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      localStorage.setItem(RECENT_REMOVED_KEY, JSON.stringify(removed));
+    }
   } catch {}
 }
 
@@ -276,7 +301,10 @@ async function loadGames() {
       const allIds = new Set(data.games.map((g) => g.id));
       const saved = readRecent();
       const kept = saved.filter((rec) => allIds.has(rec.id));
-      if (kept.length !== saved.length) writeRecent(kept);
+      if (kept.length !== saved.length) {
+        const removed = saved.filter((rec) => !allIds.has(rec.id)).map((rec) => rec.id);
+        writeRecent(kept, removed);
+      }
     }
   } else {
     state.games = data.games;
