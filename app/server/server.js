@@ -1371,6 +1371,78 @@ route("POST", "/api/prefs", async (req, res) => {
   sendJSON(res, 200, { ok: true, prefs: next });
 });
 
+// --- 诊断日志
+//
+// 手机上无法可靠地用 <a download> 下载文件，所以诊断改成「上传到 NAS」，
+// 需要时再从 NAS 读回前端。和用户配置一样放在 SAVE_DIR 下：飞牛升级或
+// 重装 fpk 只会清空 TRIM_PKGVAR（DATA_DIR），共享目录不会被清。
+const DIAG_DIR = path.join(SAVE_DIR, ".retrotoys", "diagnostics");
+const DIAG_FILE_RE = /^[A-Za-z0-9._-]{1,128}\.json$/;
+const DIAG_MAX_FILE = 2 * 1024 * 1024;
+
+// 只返回相对提示，绝不把宿主机绝对路径暴露给前端。
+function diagDirHint() {
+  const base = path.basename(SAVE_DIR) || "saves";
+  return [base, ".retrotoys", "diagnostics"].join("/");
+}
+
+function validDiagPayload(obj) {
+  return Boolean(
+    obj && typeof obj === "object" && !Array.isArray(obj) &&
+    typeof obj.app === "string" && obj.app.length <= 64 &&
+    obj.diag && typeof obj.diag === "object" && !Array.isArray(obj.diag) &&
+    Array.isArray(obj.diag.events)
+  );
+}
+
+route("POST", "/api/diag/export", async (req, res) => {
+  const user = currentUser(req);
+  let body;
+  try {
+    body = await readJSONBody(req, 1024 * 1024);
+  } catch {
+    // 超大（readBody 抛 413）与非法 JSON 统一按 400 返回，前端只看到
+    // 「保存失败」，不需要区分传输层细节。
+    return sendError(res, 400, "invalid diagnostics payload");
+  }
+  if (!validDiagPayload(body)) return sendError(res, 400, "invalid diagnostics payload");
+
+  const dir = await ensureDir(DIAG_DIR);
+  const stamp = new Date().toISOString().replace(/:/g, "-");
+  const name = `retrotoys-diag-${sanitizeId(user.id)}-${stamp}.json`;
+  const file = path.join(dir, name);
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  await fsp.writeFile(tmp, JSON.stringify(body, null, 2));
+  await fsp.rename(tmp, file);
+  sendJSON(res, 200, { ok: true, file: name, dir: diagDirHint() });
+});
+
+route("GET", "/api/diag/import", async (req, res) => {
+  currentUser(req);
+  const raw = new URL(req.url, "http://localhost").searchParams.get("file") || "";
+  // 只接受纯文件名：basename 必须等于原值，且字符集/后缀/长度全部受限。
+  // 这同时挡住 ../、绝对路径、反斜杠、空格与中文文件名。
+  if (!raw || path.basename(raw) !== raw || !DIAG_FILE_RE.test(raw)) {
+    return sendError(res, 400, "bad diagnostics file name");
+  }
+  const rootWithSep = DIAG_DIR.endsWith(path.sep) ? DIAG_DIR : DIAG_DIR + path.sep;
+  const abs = path.resolve(DIAG_DIR, raw);
+  if (!abs.startsWith(rootWithSep)) return sendError(res, 400, "bad diagnostics file name");
+
+  const stat = await fsp.stat(abs).catch(() => null);
+  if (!stat || !stat.isFile()) return sendError(res, 404, "diagnostics file not found");
+  if (stat.size > DIAG_MAX_FILE) return sendError(res, 400, "diagnostics file too large");
+
+  let payload;
+  try {
+    payload = JSON.parse(await fsp.readFile(abs, "utf8"));
+  } catch {
+    return sendError(res, 400, "invalid diagnostics file");
+  }
+  if (!validDiagPayload(payload)) return sendError(res, 400, "invalid diagnostics payload");
+  sendJSON(res, 200, payload);
+});
+
 // --- BIOS
 function biosDirOf(system) {
   const sys = getSystem(system);

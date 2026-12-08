@@ -375,29 +375,61 @@ function bindDiagnostics() {
   const box = $("#diag-box");
   const toggle = $("#diag-toggle");
   const exportBtn = $("#diag-export");
+  const importBtn = $("#diag-import");
   const clearBtn = $("#diag-clear");
-  if (!box || !toggle || !exportBtn || !clearBtn) return;
+  const countEl = $("#diag-count");
+  if (!box || !toggle || !exportBtn || !importBtn || !clearBtn || !countEl) return;
   const diag = window.RT_DIAG;
   if (!diag) {
     box.hidden = true;
     return;
   }
   box.hidden = false;
+  const renderCount = () => {
+    const c = diag.count();
+    countEl.textContent = "本机 " + c.events + " 条事件" +
+      (c.dropped ? "（已丢弃 " + c.dropped + " 条）" : "");
+  };
+  renderCount();
   toggle.checked = diag.isEnabled();
   toggle.addEventListener("change", () => {
     const on = diag.setEnabled(toggle.checked);
-    toast(on ? "本地诊断已开启（不上传）" : "本地诊断已关闭");
+    toast(on ? "本地诊断已开启" : "本地诊断已关闭");
   });
+  // 手机浏览器无法可靠下载文件，改为把 JSON 存到 NAS 存档共享目录。
   exportBtn.addEventListener("click", async () => {
     try {
-      await diag.export();
-      toast("诊断已导出");
+      const saved = await diag.upload(api("/api/diag/export"));
+      toast("已保存到 NAS: " + saved.file);
     } catch (e) {
-      toast("导出失败：" + ((e && e.message) || e));
+      toast("保存失败：" + ((e && e.message) || e));
+    }
+  });
+  // 从 NAS 读回诊断，覆盖本机记录（导入按钮旁有提示）。
+  importBtn.addEventListener("click", async () => {
+    const input = window.prompt("输入 NAS 上的诊断文件名（如 retrotoys-diag-xxx.json）");
+    if (!input) return;
+    const name = input.trim();
+    if (!name) return;
+    try {
+      const res = await fetch(api("/api/diag/import?file=" + encodeURIComponent(name)), {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      let data = null;
+      try { data = await res.json(); } catch {}
+      if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+      const result = diag.import(data);
+      toggle.checked = diag.isEnabled();
+      renderCount();
+      toast("已导入 " + result.events + " 条诊断");
+    } catch (e) {
+      toast("导入失败：" + ((e && e.message) || e));
     }
   });
   clearBtn.addEventListener("click", () => {
     diag.clear();
+    renderCount();
     toast("诊断记录已清空");
   });
 }

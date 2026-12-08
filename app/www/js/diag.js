@@ -205,11 +205,11 @@
       "-" + pad(d.getHours()) + pad(d.getMinutes());
   }
 
-  /** 导出为本地 JSON 文件（Blob + a[download]），不经过任何网络。 */
-  function exportData() {
+  /** 导出/上传共用的数据结构；事件在 log() 时已按白名单清洗。 */
+  function buildPayload() {
     var st = load();
     return captureEnv().then(function (env) {
-      var payload = {
+      return {
         app: "RetroToys",
         exportedAt: new Date().toISOString(),
         env: env,
@@ -220,6 +220,12 @@
           events: st.events,
         },
       };
+    });
+  }
+
+  /** 导出为本地 JSON 文件（Blob + a[download]）；手机端下载不可用时的回退。 */
+  function exportData() {
+    return buildPayload().then(function (payload) {
       var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       var href = URL.createObjectURL(blob);
       var a = document.createElement("a");
@@ -231,6 +237,83 @@
       setTimeout(function () { URL.revokeObjectURL(href); }, 1000);
       return payload;
     });
+  }
+
+  /**
+   * 上传到 NAS。endpoint 由 app.js 用 api() 拼好，确保带上网关前缀；
+   * 不在这里推导 URL，避免与 <base>/网关前缀逻辑重复。
+   */
+  function upload(endpoint) {
+    if (typeof endpoint !== "string" || !endpoint) {
+      return Promise.reject(new Error("缺少上传地址"));
+    }
+    return buildPayload().then(function (payload) {
+      return fetch(endpoint, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).then(function (res) {
+        return res.json().catch(function () { return null; }).then(function (data) {
+          if (!res.ok) {
+            throw new Error((data && data.error) || ("HTTP " + res.status));
+          }
+          if (!data || data.ok !== true || typeof data.file !== "string") {
+            throw new Error("NAS 返回内容异常");
+          }
+          return data;
+        });
+      });
+    });
+  }
+
+  /** 导入文件同样可能被手工编辑过：事件字段仍按 FIELD_KEYS 白名单清洗。 */
+  function sanitizeEvent(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var ev = {
+      t: cleanScalar(raw.t) || new Date().toISOString(),
+      type: typeof raw.type === "string" && raw.type ? raw.type.slice(0, 60) : "imported",
+    };
+    for (var k in raw) {
+      if (!Object.prototype.hasOwnProperty.call(raw, k)) continue;
+      if (k === "t" || k === "type") continue;
+      if (!FIELD_SET[k]) continue;
+      ev[k] = cleanValue(k, raw[k]);
+    }
+    return ev;
+  }
+
+  /** 用 NAS 上的诊断覆盖本机记录；返回导入后的条数。 */
+  function importPayload(payload) {
+    if (!payload || typeof payload !== "object" || !payload.diag ||
+        !Array.isArray(payload.diag.events)) {
+      throw new Error("诊断文件格式不正确");
+    }
+    var src = payload.diag;
+    var st = load();
+    var events = [];
+    for (var i = 0; i < src.events.length; i++) {
+      var ev = sanitizeEvent(src.events[i]);
+      if (ev) events.push(ev);
+    }
+    if (events.length > MAX_EVENTS) events = events.slice(-MAX_EVENTS);
+
+    st.enabled = src.enabled === true;
+    st.events = events;
+    st.dropped = Number.isFinite(src.dropped) ? Math.max(0, Math.floor(src.dropped)) : 0;
+    st.versions = {};
+    if (src.versions && typeof src.versions === "object" && !Array.isArray(src.versions)) {
+      var ids = Object.keys(src.versions).slice(-MAX_VERSIONS);
+      for (var j = 0; j < ids.length; j++) {
+        var v = src.versions[ids[j]];
+        if (typeof v === "string") st.versions[ids[j]] = v.slice(0, MAX_STRING);
+      }
+    }
+    // 导入成功后允许重新尝试写盘（此前可能因配额失败）。
+    quotaBroken = false;
+    persist();
+    return count();
   }
 
   function clear() {
@@ -254,6 +337,8 @@
     captureEnv: captureEnv,
     noteRomVersion: noteRomVersion,
     export: exportData,
+    upload: upload,
+    import: importPayload,
     clear: clear,
     count: count,
   };

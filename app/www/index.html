@@ -60,9 +60,11 @@
           <input id="diag-toggle" type="checkbox" />
           <span>本地诊断</span>
         </label>
-        <p class="diag-note">仅保存在本机，不上传任何数据。</p>
+        <p class="diag-note" id="diag-count">本机 0 条事件</p>
+        <p class="diag-note">默认只存本机；点「保存到 NAS」才会写入存档目录。导入会覆盖当前诊断。</p>
         <div class="diag-actions">
-          <button id="diag-export" class="btn ghost" type="button">导出</button>
+          <button id="diag-export" class="btn ghost" type="button">保存到 NAS</button>
+          <button id="diag-import" class="btn ghost" type="button">导入</button>
           <button id="diag-clear" class="btn ghost" type="button">清空</button>
         </div>
       </div>
