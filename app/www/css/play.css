@@ -144,32 +144,87 @@
   touch-action: manipulation;
 }
 
-/* 未点击启动前的说明（启动后由 play.js 移除） */
+/*
+ * 未点击启动前的说明（启动后由 play.js 移除）。
+ * 放在舞台顶部居中：底部原本堆着 EJS 错误条 / toast / 虚拟手柄，
+ * 进度文字放底部会被覆盖，错层到顶部后三者互不遮挡。
+ */
 .start-hint {
   position: absolute;
   left: 50%;
-  bottom: 22px;
+  top: calc(10px + var(--safe-top));
+  bottom: auto;
   transform: translateX(-50%);
   z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 168px;
   max-width: calc(100% - 24px);
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, .55);
-  color: rgba(255, 255, 255, .72);
-  font-size: 12px;
+  padding: 7px 14px 8px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, .62);
+  color: rgba(255, 255, 255, .86);
+  font-size: 12.5px;
   line-height: 1.5;
   text-align: center;
   pointer-events: none;
 }
+.start-hint-text {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.start-hint-bar {
+  display: block;
+  width: min(220px, 56vw);
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .18);
+  overflow: hidden;
+}
+.start-hint-bar[hidden] { display: none; }
+.start-hint-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width .25s linear;
+}
 
+/*
+ * 统一进度：EJS 自己的底部加载文字（下载/解压核心、下载 ROM）全部隐藏，
+ * 由 play.js 翻译进顶部 .start-hint，避免顶部百分比 + 底部 MB 两套进度。
+ * 只有真正的错误文字（同一元素加了 .ejs_error_text）保留，并已被上方
+ * 规则移到顶部。
+ */
+#game .ejs_loading_text:not(.ejs_error_text) {
+  display: none !important;
+}
+
+/* 启动失败提示也错开底部，避免压住进度文字/toast。 */
 .stage-msg {
   position: absolute;
-  inset: auto 0 0 0;
-  padding: 10px 16px;
+  inset: 0 0 auto 0;
+  padding: calc(10px + var(--safe-top)) 16px 10px;
   background: rgba(180, 40, 20, .92);
   color: #fff;
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+/*
+ * EJS 自带的 .ejs_error_text 默认 bottom:10%（中文「网络错误」就在这里），
+ * 与底部虚拟手柄/提示同层。覆盖到舞台顶部下方，符合本次分区要求。
+ */
+#game .ejs_error_text {
+  top: calc(14px + var(--safe-top));
+  bottom: auto;
+  z-index: 1000;
 }
 
 .play-side {
@@ -244,7 +299,7 @@
     padding: 0 9px;
     font-size: 12px;
   }
-  .start-hint { bottom: 10px; }
+  .start-hint { top: calc(8px + var(--safe-top)); }
 }
 
 /*

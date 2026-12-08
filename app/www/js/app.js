@@ -19,13 +19,33 @@ const API = (() => {
   return m ? m[0] : "";
 })();
 
+/*
+ * 记住上次停留的 tab。play → home 在 iOS WebView 里通常是整页重载
+ * （不是 bfcache），只存在内存里会退回「全部游戏」，所以写 localStorage。
+ * 机型 tab 的 key 由服务端目录名决定，用保守字符集过滤脏值。
+ */
+const FILTER_KEY = "retrotoys.filter";
+function readSavedFilter() {
+  try {
+    const v = localStorage.getItem(FILTER_KEY);
+    if (!v) return "all";
+    if (v === "all" || v === "recent" || v === "favorites") return v;
+    return /^[a-zA-Z0-9_-]{1,32}$/.test(v) ? v : "all";
+  } catch {
+    return "all";
+  }
+}
+function saveFilter() {
+  try { localStorage.setItem(FILTER_KEY, state.filter); } catch {}
+}
+
 const state = {
   games: [],
   systems: [],
   counts: {},
   libraryTotal: 0,
   favoriteTotal: 0,
-  filter: "all",
+  filter: readSavedFilter(),
   query: "",
   sort: "name",
   me: null,
@@ -74,7 +94,8 @@ async function fetchJSON(path, opts) {
 // 记录由 play.js 在游戏真正启动时写入；首页只负责读取与排序。
 // 数据经 js/prefs.js 同步到 NAS（升级/重装应用不丢），localStorage 仅作缓存。
 const RECENT_KEY = "retrotoys.recentGames"; // 旧版本遗留键，prefs.js 会迁移
-const RECENT_MAX = 20;
+const RECENT_REMOVED_KEY = "retrotoys.recentGamesRemoved";
+const RECENT_MAX = 50;
 
 function readRecent() {
   try {
@@ -86,11 +107,35 @@ function readRecent() {
   }
 }
 
-function writeRecent(list) {
+/**
+ * 写回最近游玩，可同时上报删除墓碑。
+ * 墓碑只增不减地 union（新删除的优先保留），同一 id 再次游玩时会由 play.js 清除。
+ */
+function writeRecent(list, removedIds) {
   const next = list.slice(0, RECENT_MAX);
+  let existing = [];
   try {
-    if (window.RT_PREFS) RT_PREFS.set("recentGames", next);
-    else localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    if (window.RT_PREFS) existing = RT_PREFS.get("recentGamesRemoved") || [];
+    else existing = JSON.parse(localStorage.getItem(RECENT_REMOVED_KEY) || "[]");
+  } catch {}
+  if (!Array.isArray(existing)) existing = [];
+  const removed = [];
+  const seen = new Set();
+  const incoming = Array.isArray(removedIds) ? removedIds : [];
+  for (const id of [...incoming, ...existing]) {
+    if (typeof id !== "string" || !id || seen.has(id)) continue;
+    seen.add(id);
+    removed.push(id);
+    if (removed.length >= RECENT_MAX) break;
+  }
+  try {
+    if (window.RT_PREFS) {
+      RT_PREFS.set("recentGames", next);
+      RT_PREFS.set("recentGamesRemoved", removed);
+    } else {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      localStorage.setItem(RECENT_REMOVED_KEY, JSON.stringify(removed));
+    }
   } catch {}
 }
 
@@ -126,6 +171,7 @@ function renderSystems() {
     btn.querySelector(".count").textContent = it.count;
     btn.addEventListener("click", () => {
       state.filter = it.key;
+      saveFilter();
       renderSystems();
       loadGames();
     });
@@ -240,6 +286,8 @@ function renderGames() {
     card.appendChild(body);
 
     card.addEventListener("click", () => {
+      // 离开首页时中止后台预取，别让预取和游戏页的首帧/存档抢带宽。
+      if (window.RT_ROM_CACHE) RT_ROM_CACHE.stopPrefetch();
       location.href = `play.html?id=${encodeURIComponent(g.id)}`;
     });
     frag.appendChild(card);
@@ -258,6 +306,16 @@ async function loadGames() {
   state.counts = data.counts;
   state.libraryTotal = data.libraryTotal || 0;
   state.favoriteTotal = data.favoriteTotal || 0;
+  // 上次记录的机型可能已被删除/改名：回退到「全部游戏」，
+  // 否则会出现网格空白且侧栏没有任何选中项。
+  const filterKnown = state.filter === "all" || state.filter === "recent" ||
+    state.filter === "favorites" ||
+    Object.prototype.hasOwnProperty.call(data.counts, state.filter);
+  if (!filterKnown) {
+    state.filter = "all";
+    saveFilter();
+    return loadGames();
+  }
   if (state.filter === "recent") {
     const byId = new Map(data.games.map((g) => [g.id, g]));
     const seen = new Set();
@@ -274,7 +332,10 @@ async function loadGames() {
       const allIds = new Set(data.games.map((g) => g.id));
       const saved = readRecent();
       const kept = saved.filter((rec) => allIds.has(rec.id));
-      if (kept.length !== saved.length) writeRecent(kept);
+      if (kept.length !== saved.length) {
+        const removed = saved.filter((rec) => !allIds.has(rec.id)).map((rec) => rec.id);
+        writeRecent(kept, removed);
+      }
     }
   } else {
     state.games = data.games;
@@ -340,6 +401,129 @@ $("#refresh").addEventListener("click", async () => {
   }
 });
 
+// 预取与诊断同属「高级设置」；任意一个模块可用时才显示折叠入口，
+// 两个都不可用则整块隐藏，避免留下空菜单。
+function syncAdvancedVisibility() {
+  const details = $("#advanced-details");
+  if (!details) return;
+  const anyVisible = ["#prefetch-box", "#diag-box"].some((sel) => {
+    const el = $(sel);
+    return el && !el.hidden;
+  });
+  details.hidden = !anyVisible;
+}
+
+// 诊断入口：默认隐藏，只有 diag.js 成功加载时才显示；开关状态存 localStorage。
+function bindDiagnostics() {
+  const box = $("#diag-box");
+  const toggle = $("#diag-toggle");
+  const exportBtn = $("#diag-export");
+  const importBtn = $("#diag-import");
+  const clearBtn = $("#diag-clear");
+  const countEl = $("#diag-count");
+  if (!box || !toggle || !exportBtn || !importBtn || !clearBtn || !countEl) return;
+  const diag = window.RT_DIAG;
+  if (!diag) {
+    box.hidden = true;
+    syncAdvancedVisibility();
+    return;
+  }
+  box.hidden = false;
+  syncAdvancedVisibility();
+  const renderCount = () => {
+    const c = diag.count();
+    countEl.textContent = "本机 " + c.events + " 条事件" +
+      (c.dropped ? "（已丢弃 " + c.dropped + " 条）" : "");
+  };
+  renderCount();
+  toggle.checked = diag.isEnabled();
+  toggle.addEventListener("change", () => {
+    const on = diag.setEnabled(toggle.checked);
+    toast(on ? "本地诊断已开启" : "本地诊断已关闭");
+  });
+  // 手机浏览器无法可靠下载文件，改为把 JSON 存到 NAS 存档共享目录。
+  exportBtn.addEventListener("click", async () => {
+    try {
+      const saved = await diag.upload(api("/api/diag/export"));
+      toast("已保存到 NAS: " + saved.file);
+    } catch (e) {
+      toast("保存失败：" + ((e && e.message) || e));
+    }
+  });
+  // 从 NAS 读回诊断，覆盖本机记录（导入按钮旁有提示）。
+  importBtn.addEventListener("click", async () => {
+    const input = window.prompt("输入 NAS 上的诊断文件名（如 retrotoys-diag-xxx.json）");
+    if (!input) return;
+    const name = input.trim();
+    if (!name) return;
+    try {
+      const res = await fetch(api("/api/diag/import?file=" + encodeURIComponent(name)), {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      let data = null;
+      try { data = await res.json(); } catch {}
+      if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+      const result = diag.import(data);
+      toggle.checked = diag.isEnabled();
+      renderCount();
+      toast("已导入 " + result.events + " 条诊断");
+    } catch (e) {
+      toast("导入失败：" + ((e && e.message) || e));
+    }
+  });
+  clearBtn.addEventListener("click", () => {
+    diag.clear();
+    renderCount();
+    toast("诊断记录已清空");
+  });
+}
+
+bindDiagnostics();
+
+// 后台预取开关：默认开启。localStorage 只存本机偏好，与 NAS 上的
+// 最近游玩/收藏数据无关；模块未加载时整块隐藏，不显示无效控件。
+function bindPrefetch() {
+  const box = $("#prefetch-box");
+  const toggle = $("#prefetch-toggle");
+  const wifi = $("#prefetch-wifi-toggle");
+  if (!box || !toggle || !wifi) return;
+  if (!window.RT_ROM_CACHE) {
+    box.hidden = true;
+    syncAdvancedVisibility();
+    return;
+  }
+  box.hidden = false;
+  syncAdvancedVisibility();
+  let kill = "on";
+  let wifiOnly = "off";
+  try {
+    if (localStorage.getItem("retrotoys.romPrefetch") === "off") kill = "off";
+    if (localStorage.getItem("retrotoys.romPrefetchWifiOnly") === "on") wifiOnly = "on";
+  } catch {}
+  toggle.checked = kill !== "off";
+  wifi.checked = wifiOnly === "on";
+  wifi.disabled = !toggle.checked;
+  toggle.addEventListener("change", () => {
+    try { localStorage.setItem("retrotoys.romPrefetch", toggle.checked ? "on" : "off"); } catch {}
+    wifi.disabled = !toggle.checked;
+    if (!toggle.checked) {
+      // 关闭后立即中断在途预取，避免首页继续占用带宽。
+      if (window.RT_ROM_CACHE) RT_ROM_CACHE.stopPrefetch();
+    } else if (window.RT_ROM_CACHE) {
+      // stopPrefetch 已复位启动标记，重新勾选后按正常延迟再次预取。
+      RT_ROM_CACHE.startPrefetch({ reason: "home", apiBase: API });
+    }
+    toast(toggle.checked ? "已开启后台预取" : "已关闭后台预取");
+  });
+  wifi.addEventListener("change", () => {
+    try { localStorage.setItem("retrotoys.romPrefetchWifiOnly", wifi.checked ? "on" : "off"); } catch {}
+    toast(wifi.checked ? "仅在 Wi-Fi 下预取" : "不再限制网络类型");
+  });
+}
+
+bindPrefetch();
+
 (async function init() {
   try {
     // 先用本地缓存立即渲染；NAS 上的偏好到达后再刷新「最近游玩」。
@@ -355,5 +539,9 @@ $("#refresh").addEventListener("click", async () => {
       renderSystems();
       if (state.filter === "recent") await loadGames();
     } catch {}
+  }
+  // 首页静置 5 秒后才开始预取；点击游戏卡片会立即中止。
+  if (window.RT_ROM_CACHE) {
+    RT_ROM_CACHE.startPrefetch({ reason: "home", apiBase: API });
   }
 })();

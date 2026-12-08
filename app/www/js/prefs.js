@@ -29,16 +29,64 @@ window.RT_PREFS = (function () {
   })();
 
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  const ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+  const RECENT_MAX = 50;
+  const PLAYS_MAX = 1000000;
+
+  function normalizeAt(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(n));
+  }
+
+  /** 最近游玩条目：只保留合法 id / 字符串展示字段 / 非负整数 at、plays。 */
+  function normalizeRecentList(raw) {
+    const out = [];
+    const seen = new Set();
+    if (!Array.isArray(raw)) return out;
+    for (const item of raw) {
+      if (out.length >= RECENT_MAX) break;
+      if (!item || typeof item.id !== "string") continue;
+      const id = item.id.slice(0, 64);
+      if (!ID_RE.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      let plays = Math.floor(Number(item.plays));
+      if (!Number.isFinite(plays) || plays < 0) plays = 0;
+      if (plays > PLAYS_MAX) plays = PLAYS_MAX;
+      out.push({
+        id,
+        name: typeof item.name === "string" ? item.name.slice(0, 200) : "",
+        systemLabel: typeof item.systemLabel === "string" ? item.systemLabel.slice(0, 40) : "",
+        at: normalizeAt(item.at),
+        plays,
+      });
+    }
+    return out;
+  }
+
+  function normalizeRemovedList(raw) {
+    const out = [];
+    const seen = new Set();
+    if (!Array.isArray(raw)) return out;
+    for (const value of raw) {
+      if (out.length >= RECENT_MAX) break;
+      if (typeof value !== "string") continue;
+      const id = value.slice(0, 64);
+      if (!ID_RE.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
 
   function defaults() {
-    return { recentGames: [], padLayout: {}, canvasAdjust: {} };
+    return { recentGames: [], recentGamesRemoved: [], padLayout: {}, canvasAdjust: {} };
   }
 
   function normalize(raw) {
     const p = defaults();
-    if (Array.isArray(raw.recentGames)) {
-      p.recentGames = raw.recentGames.filter((x) => x && typeof x.id === "string" && x.id);
-    }
+    if (Array.isArray(raw.recentGames)) p.recentGames = normalizeRecentList(raw.recentGames);
+    if (Array.isArray(raw.recentGamesRemoved)) p.recentGamesRemoved = normalizeRemovedList(raw.recentGamesRemoved);
     if (isObj(raw.padLayout)) p.padLayout = raw.padLayout;
     if (isObj(raw.canvasAdjust)) p.canvasAdjust = raw.canvasAdjust;
     return p;
@@ -49,7 +97,7 @@ window.RT_PREFS = (function () {
     const p = defaults();
     try {
       const list = JSON.parse(localStorage.getItem(LEGACY_RECENT) || "[]");
-      if (Array.isArray(list)) p.recentGames = list.filter((x) => x && typeof x.id === "string" && x.id);
+      if (Array.isArray(list)) p.recentGames = normalizeRecentList(list);
     } catch {}
     try {
       const keys = [];
@@ -107,6 +155,16 @@ window.RT_PREFS = (function () {
   let resolveReady;
   const ready = new Promise((r) => (resolveReady = r));
 
+  function totalPlays(list) {
+    let total = 0;
+    if (!Array.isArray(list)) return total;
+    for (const item of list) {
+      const n = Number(item && item.plays);
+      if (Number.isFinite(n) && n > 0) total += n;
+    }
+    return total;
+  }
+
   async function upload() {
     if (uploading) {
       dirty = true;
@@ -125,6 +183,16 @@ window.RT_PREFS = (function () {
         body: snapshot,
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
+      // 诊断只记录合并前后的本地总游玩次数，便于确认 max 合并是否符合预期。
+      try {
+        const data = await res.json();
+        if (window.RT_DIAG && window.RT_DIAG.isEnabled() && data && data.prefs) {
+          window.RT_DIAG.log("prefs_merge", {
+            before: totalPlays(prefs.recentGames),
+            after: totalPlays(data.prefs.recentGames),
+          });
+        }
+      } catch {}
     } catch (err) {
       console.warn("[prefs] 保存到 NAS 失败，稍后重试", err);
       dirty = true;
@@ -180,7 +248,7 @@ window.RT_PREFS = (function () {
         writeCache();
       } else {
         // 用户已经等不及网络改了偏好：只补齐本地还空着的字段。
-        for (const key of ["recentGames", "padLayout", "canvasAdjust"]) {
+        for (const key of ["recentGames", "recentGamesRemoved", "padLayout", "canvasAdjust"]) {
           const localEmpty = Array.isArray(prefs[key]) ? !prefs[key].length : !Object.keys(prefs[key] || {}).length;
           if (localEmpty && hasData(server)) prefs[key] = server[key];
         }

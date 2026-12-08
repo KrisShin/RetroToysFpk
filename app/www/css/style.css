@@ -208,6 +208,70 @@ select {
   font-size: 11px;
 }
 
+/* 高级设置（预取 + 本地诊断，不常用；默认折叠，模块存在时才显示入口） */
+.diag-details { font-size: 12px; }
+.diag-summary {
+  list-style: none;
+  cursor: pointer;
+  color: var(--text-dim);
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  user-select: none;
+}
+.diag-summary::-webkit-details-marker { display: none; }
+.diag-summary::before { content: "▸ "; }
+.diag-details[open] .diag-summary::before { content: "▾ "; }
+.diag-details[open] .diag-summary { margin-bottom: 8px; }
+.diag-box {
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+}
+.diag-box + .diag-box { margin-top: 8px; }
+.diag-box[hidden] { display: none; }
+.diag-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.diag-title input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  margin: 0;
+}
+.diag-note {
+  margin: 6px 0 8px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.diag-actions {
+  display: flex;
+  gap: 8px;
+}
+.diag-actions .btn {
+  padding: 4px 10px;
+  font-size: 11.5px;
+}
+
+/* 后台预取开关（与诊断同属本地控件，复用 diag-box 外观） */
+.prefetch-box .prefetch-sub {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.prefetch-box input:disabled + span {
+  opacity: .45;
+}
+
 /* ---------------------------------------------------------------- 游戏网格 */
 .content { min-height: 60vh; }
 
@@ -315,11 +379,17 @@ select {
 
 .loading { padding: 40px; text-align: center; color: var(--text-dim); font-size: 13px; }
 
+/*
+ * Toast 固定在视口右上角，和播放页底部的 ROM 进度文字 / EJS 错误条
+ * （都在 .play-stage 底部）分层，避免互相遮挡。
+ */
 .toast {
   position: fixed;
-  left: 50%;
-  bottom: 28px;
-  transform: translateX(-50%);
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  left: auto;
+  max-width: min(420px, calc(100vw - 32px));
+  transform: none;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -349,7 +419,9 @@ select {
   .sidebar { position: static; max-height: none; }
   .systems { flex-direction: row; flex-wrap: wrap; }
   .sys-item { width: auto; }
-  .sidebar-foot { display: none; }
+  /* 手机端保留预取/诊断控件；用户信息不是主操作，窄屏隐藏。 */
+  .sidebar-foot { display: flex; }
+  .userbox { display: none; }
   .search input { width: 120px; }
   .topbar { flex-wrap: wrap; }
 }
