@@ -1,7 +1,7 @@
 appname               = com.kris.retrotoys
-version               = 1.1.6-1
+version               = 1.1.6-2
 display_name          = RetroToys - 复古游戏模拟器
-desc                  = 完全开源免费的飞牛复古游戏站：ROM 放 NAS 共享目录，浏览器打开即玩，存档按账号隔离。24 种轻量机型，完全离线无遥测。源码：https://github.com/KrisShin/RetroToysFpk
+desc                  = 完全开源免费的飞牛复古游戏站：<br/>- 涵盖 FC/GB/GBA/街机/MD 等 24 种经典掌机街机机型内置，点开即玩<br/>- ROM 放应用目录下还是挂载 NAS 共享目录随你<br/>- 飞牛内置打开即玩, 局域网中继都能畅玩, 优化离线缓存和下载体验<br/>- 存档按账号隔离存在NAS上多端自动同步。<br/>- 完全离线无遥测, 安全到公开源码给你看。<br/>公开仓库：https://github.com/KrisShin/RetroToysFpk
 platform              = all
 source                = thirdparty
 

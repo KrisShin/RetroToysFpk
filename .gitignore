@@ -59,3 +59,13 @@ Thumbs.db
 
 # ---------- 本地备份（调试用，不入库） ----------
 .retrotoys-backup-*/
+
+# ---------- 调研快照与任务草稿（不入库） ----------
+_api_*.md
+_doc_*.md
+_fnnas_ALL_DOCS.md
+_llms*.txt
+_*.html
+_research_repos/
+.diag-inbox/
+TASK-CLAUDE-*.md
