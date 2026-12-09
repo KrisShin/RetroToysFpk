@@ -26,7 +26,7 @@
 
 ## 3. 商店描述（可直接粘贴）
 
-RetroToys 是完全开源免费的飞牛 NAS 复古游戏站（GPLv3，源码：https://github.com/KrisShin/RetroToysFpk）。模拟器内核采用 EmulatorJS 4.2.3，全部随包离线内置，不访问 CDN、不加载外链资源、无遥测；模拟计算在浏览器端完成，NAS 只负责提供 ROM 与保存存档。
+RetroToys 是完全开源免费的飞牛 NAS 复古游戏站（GPLv3，源码：https://github.com/KrisShin/RetroToysFpk）。模拟器内核采用 EmulatorJS 4.3.0-pre（验证批），全部随包离线内置，不访问 CDN、不加载外链资源、无遥测；模拟计算在浏览器端完成，NAS 只负责提供 ROM 与保存存档。
 
 **主要功能**
 

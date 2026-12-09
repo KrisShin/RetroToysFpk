@@ -1,7 +1,7 @@
 # RetroToys · 构建与本地调试
 
-> 适用版本：1.0.0
-> 最后更新：2026-12-08
+> 适用版本：1.1.5-4（EmulatorJS 4.3.0-pre 验证批）
+> 最后更新：2026-12-09
 > 相关脚本：[`tools/build-www.sh`](../tools/build-www.sh)、[`tools/package.sh`](../tools/package.sh)
 
 ---
@@ -28,30 +28,32 @@ fnpack build --help
 
 ## 2. 获取 EmulatorJS 运行时
 
-仓库已经入库了运行时的**源码性文件**（`loader.js`、`emulator.min.js`、CSS、`src/`、`compression/`、`localization/`、`cores/cores.json` 等），但没有入库体积较大的 wasm 核心二进制（`app/www/emulatorjs/cores/*.data`，约 142 MB，含线程版，已由 `.gitignore` 排除）。clone 后只需补齐这些核心即可打包。
+仓库已经入库了运行时的**源码性文件**（`loader.js`、`emulator.min.js`、CSS、`src/`、`compression/`、`localization/`、`cores/cores.json` 等），但没有入库体积较大的 wasm 核心二进制（`app/www/emulatorjs/cores/*.data`，四变体合计约 118 MB，已由 `.gitignore` 排除）。clone 后只需补齐这些核心即可打包。
 
-### 2.1 下载 4.2.3 发布包（推荐）
+> **4.3.0-pre 是上游预发布版。** 上游明确说明核心与旧版本不通用，JS、`version.json`、`cores/*.data` 必须成对替换；不要只换其中一部分。当前定位是连发能力验证批，不是默认生产升级。
 
-当前内置版本为 **EmulatorJS 4.2.3**，发布资产为 `4.2.3.7z`：
+### 2.1 下载 4.3.0-pre 发布包（推荐）
+
+当前内置版本为 **EmulatorJS 4.3.0-pre**，发布资产为 `4.3.0-pre.7z`：
 
 ```bash
-# 1. 下载
-curl -LO https://github.com/EmulatorJS/EmulatorJS/releases/download/v4.2.3/4.2.3.7z
+# 1. 下载（pre-release 资产）
+curl -LO https://github.com/EmulatorJS/EmulatorJS/releases/download/v4.3.0-pre/4.3.0-pre.7z
 
 # 2. 解压到一个独立目录
 mkdir -p ~/EmulatorJS
-7z x 4.2.3.7z -o$HOME/EmulatorJS
+7z x 4.3.0-pre.7z -o$HOME/EmulatorJS
 ```
 
 解压后应能看到 `~/EmulatorJS/data/loader.js`、`~/EmulatorJS/data/cores/` 等目录。
 
-> 发布页：<https://github.com/EmulatorJS/EmulatorJS/releases>
-> 如果 4.2.3 资产文件名或 tag 有变化，以发布页为准，只要最终参数指向 **`data/` 目录** 即可。
+> 发布页：<https://github.com/EmulatorJS/EmulatorJS/releases/tag/v4.3.0-pre>
+> 如果资产文件名或 tag 有变化，以发布页为准，只要最终参数指向 **`data/` 目录** 即可。
 
 ### 2.2 或者从 Git 仓库获取
 
 ```bash
-git clone --depth 1 --branch v4.2.3 https://github.com/EmulatorJS/EmulatorJS.git ~/EmulatorJS
+git clone --depth 1 --branch v4.3.0-pre https://github.com/EmulatorJS/EmulatorJS.git ~/EmulatorJS
 ```
 
 ### 2.3 组装运行时
@@ -69,16 +71,18 @@ EJS_SRC=~/EmulatorJS/data tools/build-www.sh
 
 脚本会：
 
-- 复制 `loader.js`、CSS、`version.json`、`src/`、`compression/`；
-- 按 24 种机型清单复制 25 个核心的 `-wasm.data` / `-legacy-wasm.data` / `-thread-wasm.data` / `-thread-legacy-wasm.data`（共 100 个文件；线程核心在开启 COOP/COEP 后由浏览器自动选用，手机端更稳）；
+- 复制 `loader.js`、CSS、`src/`（含新增的 `src/vendor/`）、`compression/`，并写入真实的 `version.json`（上游发布包里的版本文件仍停留在 4.2.3）；
+- 先清空再复制 `cores/*.data` 与 `cores/reports/`，避免 4.2.3 核心混入；
+- 按 24 种机型清单复制 25 个核心的 `-wasm.data` / `-legacy-wasm.data` / `-thread-wasm.data` / `-thread-legacy-wasm.data`（共 100 个文件；打包时只保留 plain WebGL2 变体，约 29 MB）；
 - 复制 `cores/cores.json`、`cores/reports/*.json` 与 `LICENSE`；
-- **不会覆盖已存在的 `emulator.min.js` 与 `localization/*.json`**（见第 5 节）。
+- **不会覆盖已存在的 `emulator.min.js` 与 `localization/zh.json`**；若 `emulator.min.js` 缺失，用 `tools/patch-ejs-zh.mjs` 从上游生成汉化版（见第 5 节）。
 
 完成后检查：
 
 ```bash
-du -sh app/www/emulatorjs                 # 约 142 MB
+du -sh app/www/emulatorjs                 # 约 121 MB
 find app/www/emulatorjs/cores -name '*.data' | wc -l   # 100
+find app/www/emulatorjs/cores -maxdepth 1 -name '*-wasm.data' ! -name '*-thread*' ! -name '*-legacy*' | wc -l  # 25（打包实际只带这些）
 ```
 
 ---
@@ -171,12 +175,14 @@ node app/server/server.js
 
 | 文件 | 定制内容 |
 |---|---|
-| `app/www/emulatorjs/emulator.min.js` | 设置菜单分区标题、选项文字汉化；核心选项名去掉冗余前缀 |
-| `app/www/emulatorjs/localization/zh-CN.json` | 396 → 409 键，补齐拼接键与核心选项值，分区标题汉化 |
+| `app/www/emulatorjs/emulator.min.js` | 设置菜单分区标题、选项文字汉化；强制 plain 核心；核心选项名去掉冗余前缀 |
+| `app/www/emulatorjs/localization/zh.json` | 以旧版 409 键中文为基底，补齐 4.3 新键，共 413 键 |
+
+`emulator.min.js` 的硬编码汉化与两个打包定制集中在 [`tools/patch-ejs-zh.mjs`](../tools/patch-ejs-zh.mjs)。脚本对每条替换断言出现次数；升级到新的 4.3.x 小版本时，先让 `build-www.sh` 生成一版，再对照失败信息更新补丁。
 
 如需强制使用上游原版，请先备份再手动删除目标文件后重新执行脚本；但这样会丢失汉化，不建议。
 
-> 升级 EmulatorJS 版本时请注意：新版本可能引入新的设置项，需要同步更新 `emulator.min.js` 与 `zh-CN.json` 中的文案，不能只替换二进制核心。
+> 升级 EmulatorJS 版本时请注意：新版本可能引入新的设置项，需要同步更新 `emulator.min.js` 与 `zh.json` 中的文案，不能只替换二进制核心。4.3 新增的「连发 / 连发间隔」通过语言文件提供，不需要改 min.js。
 
 ---
 
@@ -186,6 +192,7 @@ node app/server/server.js
 |---|---|
 | `package.sh` 报 `app/www/emulatorjs 不完整` | 未执行 `tools/build-www.sh`，缺少 `loader.js` 或核心 |
 | 模拟器能启动但游戏黑屏 / 无画面 | 确认 `cores/*.data` 与 `cores/cores.json` 均已生成；检查浏览器控制台是否 404 |
-| 重新 clone 后包体很小（约 3 MB） | 正常，wasm 核心未入库，执行一次 `build-www.sh` 后会恢复到约 142 MB |
-| 设置菜单又变回英文 | `emulator.min.js` 或 `zh-CN.json` 被上游文件覆盖，恢复仓库版本即可 |
+| 重新 clone 后包体很小（约 3 MB） | 正常，wasm 核心未入库，执行一次 `build-www.sh` 后会恢复到约 121 MB |
+| 设置菜单又变回英文 | `emulator.min.js` 或 `zh.json` 被上游文件覆盖，恢复仓库版本即可 |
+| `build-www.sh` 报 `emulator.min.js 不是 4.3.0-pre 构建产物` | 仓库里仍是旧的 4.2.3 汉化文件；删除后重跑脚本，或用 `tools/patch-ejs-zh.mjs` 从 4.3 上游重新生成 |
 | 网关部署后 `/api/*` 返回 401 | 请求没有经过飞牛网关，缺少 `X-Trim-Userid`；本地调试请勿设置 `SOCKET_PATH` |

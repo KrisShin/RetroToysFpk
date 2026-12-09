@@ -70,7 +70,7 @@
 | 维度 | 结论 |
 |---|---|
 | 模拟器位置 | 浏览器端运行，NAS 只负责文件与存档 |
-| 包体积 | 71 MB（25 核心双份 wasm + 前端 + 后端） |
+| 包体积 | 约 33 MB（25 个 plain wasm 核心 ≈29.4 MB + 前端 + 后端；开发目录含四变体时约 121 MB） |
 | 架构 | `platform=all`，Node 与 wasm 均与 CPU 架构无关 |
 | 依赖 | `install_dep_apps=nodejs_v24` |
 | 权限 | `run-as=package`，非 root |
@@ -107,10 +107,11 @@
 ### 3.1 关键取舍
 
 - **零 npm 依赖**：仅使用 `node:http` / `node:fs` / `node:crypto`，无 `node_modules`，降低供应链与审核风险。
-- **完全离线**：`EJS_pathtodata="emulatorjs/"`，不请求 `cdn.emulatorjs.org`。
-- **核心双份**：每个核心包含 `-wasm.data` 与 `-legacy-wasm.data`，兼容不支持 WebGL2 的客户端；合计 71 MB。
-- **存档接管**：使用 `EJS_onSaveState` / `EJS_onLoadState` / `EJS_onSaveSave` / `EJS_onLoadSave` 四个钩子上传 NAS，关闭 IndexedDB（`EJS_disableDatabases`）。
+- **完全离线**：`EJS_pathtodata = new URL("emulatorjs/", document.baseURI).href`，不请求 `cdn.emulatorjs.org`；4.3 loader 会给相对路径补 `../`，页面又注入 `<base>`，因此必须传绝对 URL。
+- **只发布 plain 核心**：开发目录保留四变体，`tools/package.sh` 打包时删除 legacy/thread 变体，最终每个核心只带 `-wasm.data`，25 个约 29 MB；前端强制 `webgl2Enabled=enabled`、`ejs_threads=disabled`，不会请求不存在的变体。
+- **存档接管**：使用 `EJS_onSaveState` / `EJS_onLoadState` / `EJS_onSaveSave` / `EJS_onLoadSave` 四个钩子上传 NAS；4.3 不再传递 `EJS_disableDatabases`，改用 `EJS_cacheConfig.enabled=false` 关闭 EJS 自带缓存（ROM 由 `RT_ROM_CACHE` 管理）。
 - **自动存档**：EmulatorJS 的 `EJS_fixedSaveInterval` 不可靠，前端自建 60 秒定时器调用 `getSaveFile()`。
+- **连发**：4.3 新增 `Autofire` / `Autofire Interval`，通过「控制设置」按按键开启，默认 100ms；键盘、虚拟手柄、物理手柄统一走该状态。
 
 ---
 
@@ -210,8 +211,8 @@ ${TRIM_PKGVAR}/
 
 | # | 风险 | 应对 |
 |---|---|---|
-| R1 | 飞牛 App WebView 的 WebGL2 性能 | 已提供 legacy wasm；必要时降低分辨率 |
-| R2 | 包体积 71 MB | 已裁剪到 25 个核心；商店描述注明首次安装体积 |
+| R1 | 飞牛 App WebView 的 WebGL2 性能 / 兼容性 | 精简包只带 plain WebGL2 变体，且强制 `webgl2Enabled=enabled`；目标设备必须支持 WebGL2。不可用时不会回退 legacy，需在实机确认 |
+| R2 | 包体积约 33 MB | 已裁剪到 25 个 plain 核心（≈29.4 MB）；商店描述注明首次安装体积 |
 | R3 | 审核对模拟器品类态度 | 明确不含 ROM/BIOS、不提供下载、仅运行环境 |
 | R4 | EmulatorJS 升级导致存档不兼容 | 升级前做迁移测试；存档按扩展名与核心隔离 |
 | R5 | 大目录扫描耗时 | 扫描结果内存缓存 + 手动/启动刷新 |
@@ -236,6 +237,6 @@ ${TRIM_PKGVAR}/
 
 - 官方文档：<https://developer.fnnas.com/docs/>
 - 开放 API：<https://developer.fnnas.com/api/>
-- EmulatorJS：<https://github.com/EmulatorJS/EmulatorJS>（GPLv3，v4.2.3）
+- EmulatorJS：<https://github.com/EmulatorJS/EmulatorJS>（GPLv3，v4.3.0-pre 验证批）
 - 参考实现：`chickenbox/EmulatorFpk`（依赖公网 CDN，本项目改为全离线）
-- 本机实测：25 核心双份 wasm ≈ 71 MB；fnOS 1.2.1202；Node v24.22.3
+- 本机实测：25 核心四变体开发目录 ≈118 MB，打包 plain-only 核心 ≈29.4 MB；fnOS 1.2.1202；Node v24.22.3

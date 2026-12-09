@@ -9,18 +9,19 @@
 #        tools/build-www.sh            # 从 EJS_SRC 环境变量或本地 ref/ejs/data 取
 #
 # <EJS_SRC_DIR> 是 EmulatorJS 发布包的 data/ 目录（内含 loader.js、cores/、src/ 等）。
-# 下载：https://github.com/EmulatorJS/EmulatorJS/releases
-#       当前内置版本 v4.2.3，对应发布资产 4.2.3.7z（解压后取其中的 data/ 目录）：
-#       curl -LO https://github.com/EmulatorJS/EmulatorJS/releases/download/v4.2.3/4.2.3.7z
-#       7z x 4.2.3.7z -o/path/to/EmulatorJS && tools/build-www.sh /path/to/EmulatorJS/data
+# 当前内置版本 v4.3.0-pre，对应发布资产 4.3.0-pre.7z（解压后取其中的 data/ 目录）：
+#   curl -LO https://github.com/EmulatorJS/EmulatorJS/releases/download/v4.3.0-pre/4.3.0-pre.7z
+#   7z x 4.3.0-pre.7z -o/path/to/EmulatorJS && tools/build-www.sh /path/to/EmulatorJS/data
 #
-# 注意：emulator.min.js 与 localization/zh-CN.json 已在本仓库汉化（分区标题、选项文字），
-#       重新执行本脚本时不会覆盖目标已存在的这两个文件，避免把汉化冲掉。
+# 注意：v4.3.0-pre 是上游预发布版，核心与 4.2.3 不通用，JS 和 cores/ 必须一起替换。
+#       emulator.min.js 由 tools/patch-ejs-zh.mjs 生成/校验；localization/zh.json
+#       已在本仓库汉化，重新执行本脚本时不会覆盖，避免把汉化冲掉。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP="$(cd "$HERE/.." && pwd)"
 DEST="$APP/app/www/emulatorjs"
+EJS_VERSION="4.3.0-pre"
 
 # 解析 EmulatorJS 源码目录：显式参数 > EJS_SRC 环境变量 > 仓库内 ref/ejs/data
 EJS_SRC="${1:-${EJS_SRC:-}}"
@@ -34,10 +35,12 @@ if [ -z "$EJS_SRC" ]; then
 
   EmulatorJS 运行时（约 71 MB）不随仓库分发，需要单独下载后生成：
 
-    1. 下载 https://github.com/EmulatorJS/EmulatorJS/releases 的 data 目录
-       （或 git clone https://github.com/EmulatorJS/EmulatorJS）
+    1. 下载 https://github.com/EmulatorJS/EmulatorJS/releases/tag/v4.3.0-pre
+       的 4.3.0-pre.7z，解压后取其中的 data/ 目录
     2. 执行：tools/build-www.sh /path/to/EmulatorJS/data
        或设置环境变量：export EJS_SRC=/path/to/EmulatorJS/data && tools/build-www.sh
+
+  注意：4.3.0-pre 是预发布版，核心与 4.2.3 不通用。
 
 EOF
   exit 1
@@ -61,24 +64,49 @@ fuse vice_x64 cap32 crocods puae
 
 mkdir -p "$DEST/cores" "$DEST/localization" "$DEST/src" "$DEST/compression"
 
-echo "== base runtime"
+echo "== base runtime ($EJS_VERSION)"
 cp -f "$EJS_SRC/loader.js" "$EJS_SRC/emulator.min.css" "$DEST/"
 [ -f "$EJS_SRC/emulator.css" ] && cp -f "$EJS_SRC/emulator.css" "$DEST/"
-cp -f "$EJS_SRC/version.json" "$DEST/" 2>/dev/null || true
-cp -f "$EJS_SRC/src/"* "$DEST/src/" 2>/dev/null || true
-cp -f "$EJS_SRC/compression/"* "$DEST/compression/" 2>/dev/null || true
 
-# emulator.min.js 已汉化（分区标题、选项文字、核心选项名），入库版本优先，不覆盖。
+# src 在 4.3 中新增 vendor/ 等目录；先删后建，避免 4.2.3 的根级
+# nipplejs.js / socket.io.min.js 残留被 loader 误加载。
+rm -rf "$DEST/src"
+cp -a "$EJS_SRC/src" "$DEST/src"
+
+rm -rf "$DEST/compression"
+mkdir -p "$DEST/compression"
+cp -a "$EJS_SRC/compression/." "$DEST/compression/"
+
+# 用 heredoc 写版本文件：上游 4.3.0-pre 发布包里的 version.json 仍停留在 4.2.3。
+cat > "$DEST/version.json" <<EOF
+{
+    "read_me": "CURRENT_VERSION IS NO LONGER UPDATED. USE VERSION",
+    "current_version": 999999,
+    "version": "$EJS_VERSION"
+}
+EOF
+
+# emulator.min.js 已汉化并做了核心变体/选项名定制，入库版本优先，不覆盖。
+# 缺失时从上游生成；已存在时校验版本串，防止误用旧的 4.2.3 文件。
 if [ -f "$DEST/emulator.min.js" ]; then
-  echo "== keep existing emulator.min.js (已汉化，不覆盖)"
+  if ! grep -q "\"$EJS_VERSION\"" "$DEST/emulator.min.js"; then
+    echo "错误：$DEST/emulator.min.js 不是 $EJS_VERSION 构建产物" >&2
+    echo "      请删除该文件后重跑本脚本，或手动执行：" >&2
+    echo "      node tools/patch-ejs-zh.mjs \"$EJS_SRC/emulator.min.js\" \"$DEST/emulator.min.js\"" >&2
+    exit 1
+  fi
+  echo "== keep existing emulator.min.js ($EJS_VERSION，已汉化)"
 else
-  cp -f "$EJS_SRC/emulator.min.js" "$DEST/"
+  echo "== generate emulator.min.js (汉化补丁)"
+  node "$HERE/patch-ejs-zh.mjs" "$EJS_SRC/emulator.min.js" "$DEST/emulator.min.js"
 fi
 
 echo "== localization"
-for l in en-US zh-CN zh-TW ja-JP; do
+# 4.3 语言文件命名规范化为 en.json / zh.json；只随包发布这两种。
+rm -f "$DEST/localization/en-US.json" "$DEST/localization/zh-CN.json"
+for l in en zh; do
   [ -f "$EJS_SRC/localization/$l.json" ] || continue
-  # zh-CN.json 已汉化并补齐拼接键，入库版本优先，不覆盖。
+  # zh.json 已汉化并补齐拼接键，入库版本优先，不覆盖。
   if [ -f "$DEST/localization/$l.json" ]; then
     echo "== keep existing localization/$l.json"
   else
@@ -87,6 +115,10 @@ for l in en-US zh-CN zh-TW ja-JP; do
 done
 
 echo "== cores"
+# 先清掉旧版本核心与报告，避免 4.2.3 二进制混入 4.3 运行时。
+find "$DEST/cores" -maxdepth 1 -type f -name '*.data' -delete
+rm -rf "$DEST/cores/reports"
+mkdir -p "$DEST/cores/reports"
 : > "$DEST/cores/.manifest"
 for c in $CORES; do
   ok=0
@@ -105,11 +137,15 @@ cp -f "$EJS_SRC/cores/cores.json" "$DEST/cores/cores.json"
 cp -f "$EJS_SRC/cores/README.md" "$DEST/cores/README.md" 2>/dev/null || true
 
 echo "== core reports (enables EmulatorJS core caching)"
-mkdir -p "$DEST/cores/reports"
 cp -f "$EJS_SRC/cores/reports/"*.json "$DEST/cores/reports/" 2>/dev/null || true
 
 echo "== licenses"
 cp -f "$(dirname "$EJS_SRC")/LICENSE" "$DEST/LICENSE" 2>/dev/null || true
+
+echo "== checks"
+[ -f "$DEST/src/cache.js" ] || { echo "错误：src/cache.js 缺失，src 复制不完整" >&2; exit 1; }
+[ -f "$DEST/localization/zh.json" ] || { echo "错误：localization/zh.json 缺失" >&2; exit 1; }
+[ "$(find "$DEST/cores" -maxdepth 1 -name '*.data' | wc -l)" -gt 0 ] || { echo "错误：没有复制到核心" >&2; exit 1; }
 
 du -sh "$DEST"
 echo "done -> $DEST"

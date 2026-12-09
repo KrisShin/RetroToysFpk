@@ -2819,19 +2819,27 @@ async function boot() {
   window.EJS_player = "#game";
   window.EJS_core = state.core;
   window.EJS_gameName = emuGameName;
-  window.EJS_gameUrl = emuGameData || emuGameUrl;
-  window.EJS_pathtodata = "emulatorjs/";
-  window.EJS_language = "zh-CN";
+  // 4.3 的 download() 对 ArrayBuffer 只返回裸字节，startGameFromDownload()
+  // 却按 romData.files 消费，直接传 ArrayBuffer 会抛错。包成 File 走它完整
+  // 的「本地文件」分支：压缩检测、缓存键和 romData.files 都由该分支构造。
+  window.EJS_gameUrl = emuGameData
+    ? new File([emuGameData], emuGameName || "game", { type: "application/octet-stream" })
+    : emuGameUrl;
+  // 4.3 loader 会给相对 EJS_pathtodata 补 "../"；页面又注入了 <base>，
+  // 非根网关前缀下会解析到应用根之外。传绝对 URL，让 loader 原样使用。
+  window.EJS_pathtodata = new URL("emulatorjs/", document.baseURI).href;
+  // 4.3 本地化文件名规范化为 zh.json，不再使用 zh-CN.json。
+  window.EJS_language = "zh";
   // 不用 EJS 自己的 startOnLoad：它在页面加载时就启动，既拿不到用户手势，
   // 也会早于存档询问的作答。这里保持按钮模式，但由 play.js 在用户回答
   // 存档询问后程序化点击（按钮被 CSS 隐藏），见 maybeAutoStart / armAutoStart。
   window.EJS_startOnLoaded = false;
   window.EJS_startButtonName = "开始游戏";
-  // 开启 EJS 的 IndexedDB 缓存（ROM/核心），省掉低带宽下的重复下载；
-  // 版本键不可用时（旧服务端）退回原来的「不缓存」。EJS_CacheLimit 是
-  // 单文件上限，不是总量：排除 300–700 MB 的 PS1 镜像，避免塞满手机存储。
-  window.EJS_disableDatabases = !wantRomCache;
-  window.EJS_CacheLimit = wantRomCache ? RT_ROM_CACHE.MAX_FILE : 0;
+  // ROM 已由 RT_ROM_CACHE 管理；4.3 的 EJS 缓存会按内容哈希再存一份 File，
+  // 而核心都在本地，收益有限。关闭，避免手机存储双份占用。
+  // 旧的 EJS_disableDatabases 在 4.3 loader 中已不再传递，EJS_CacheLimit
+  // 也被标记为 deprecated 且语义变为总量 MB，因此不再设置。
+  window.EJS_cacheConfig = { enabled: false, cacheMaxSizeMB: 512, cacheMaxAgeMins: 7200 };
   window.EJS_disableLocalStorage = false;
   /*
    * 触屏设备禁止 EJS 自动聚焦 #game。

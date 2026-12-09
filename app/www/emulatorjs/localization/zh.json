@@ -407,5 +407,9 @@
     "Core (需要重启)": "核心 (需要重启)",
     "Rewind Enabled (需要重启)": "启用回退 (需要重启)",
     "RetroArch Options (需要重启)": "RetroArch 选项 (需要重启)",
-    "WebGL2 (需要重启)": "WebGL2 (需要重启)"
+    "WebGL2 (需要重启)": "WebGL2 (需要重启)",
+    "Autofire": "连发",
+    "Autofire Interval": "连发间隔",
+    "LOADED STATE FROM BROWSER": "已从浏览器加载状态",
+    "SAVED STATE TO BROWSER": "已将状态保存至浏览器"
 }

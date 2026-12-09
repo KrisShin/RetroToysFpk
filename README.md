@@ -5,7 +5,7 @@
 - 应用名：`RetroToys`
 - 包名（`appname`）：`com.kris.retrotoys`
 - 仓库：<https://github.com/KrisShin/RetroToysFpk>
-- 模拟器内核：[EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) 4.2.3（GPLv3），完全离线内置
+- 模拟器内核：[EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) 4.3.0-pre（GPLv3，验证批），完全离线内置
 - 接入方式：飞牛统一网关 `/app/com-kris-retrotoys`，Unix Socket `${TRIM_APPDEST}/app.sock`
 - 注意：公开网关路径不能含点号；飞牛会把 `appname` 中的 `.` 归一化为 `-`，因此包名是 `com.kris.retrotoys`，URL 前缀是 `/app/com-kris-retrotoys`
 - 运行权限：`run-as=package`，全程非 root
@@ -57,13 +57,13 @@ BIOS 由管理员在应用内上传到 `${TRIM_PKGVAR}/bios/<system>/`，按必�
 ## 构建
 
 > **`app/www/emulatorjs/` 的源码与汉化文件已入库**，但 wasm 核心二进制
-> （`cores/*.data`，约 142 MB，含线程版）不入库。`git clone` 后仍需执行第 1 步补齐核心，
+> （`cores/*.data`，四变体合计约 118 MB）不入库。`git clone` 后仍需执行第 1 步补齐核心，
 > 否则打包出的应用没有模拟器内核。也可用环境变量指定：
 > `EJS_SRC=/path/to/emulatorjs/data tools/build-www.sh`。完整说明见
 > [docs/03-build.md](docs/03-build.md)。
 
 ```bash
-# 1. 组装完全离线的 EmulatorJS 运行时（需要 EmulatorJS 4.2.3 源码）
+# 1. 组装完全离线的 EmulatorJS 运行时（需要 EmulatorJS 4.3.0-pre 源码；预发布版，核心与 4.2.3 不通用）
 #    下载：https://github.com/EmulatorJS/EmulatorJS/releases
 tools/build-www.sh /path/to/emulatorjs/data
 
