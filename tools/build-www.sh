@@ -120,15 +120,18 @@ find "$DEST/cores" -maxdepth 1 -type f -name '*.data' -delete
 rm -rf "$DEST/cores/reports"
 mkdir -p "$DEST/cores/reports"
 : > "$DEST/cores/.manifest"
+# 只复制 plain WebGL2 变体（<core>-wasm.data）。上游发行包还有
+# -legacy / -thread / -thread-legacy 三种变体，但前端固定
+# webgl2Enabled=enabled、ejs_threads=disabled，且 min.js 已强制拼 plain 文件名，
+# 运行时不会请求其它变体。开发目录与最终 fpk 保持一致（25 个 / 约 29.4 MB），
+# 避免每次打包再删 90 多 MB，也避免旧工作区残留变体被误认为交付内容。
 for c in $CORES; do
-  ok=0
-  for suffix in "-wasm.data" "-legacy-wasm.data" "-thread-wasm.data" "-thread-legacy-wasm.data"; do
-    if [ -f "$EJS_SRC/cores/$c$suffix" ]; then
-      cp -f "$EJS_SRC/cores/$c$suffix" "$DEST/cores/"
-      ok=1
-    fi
-  done
-  [ "$ok" = 1 ] && echo "$c" >> "$DEST/cores/.manifest" || echo "WARN: core $c not found" >&2
+  if [ -f "$EJS_SRC/cores/$c-wasm.data" ]; then
+    cp -f "$EJS_SRC/cores/$c-wasm.data" "$DEST/cores/"
+    echo "$c" >> "$DEST/cores/.manifest"
+  else
+    echo "WARN: core $c not found" >&2
+  fi
 done
 sort -u "$DEST/cores/.manifest" -o "$DEST/cores/.manifest"
 

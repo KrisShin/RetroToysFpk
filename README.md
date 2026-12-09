@@ -57,7 +57,7 @@ BIOS 由管理员在应用内上传到 `${TRIM_PKGVAR}/bios/<system>/`，按必�
 ## 构建
 
 > **`app/www/emulatorjs/` 的源码与汉化文件已入库**，但 wasm 核心二进制
-> （`cores/*.data`，四变体合计约 118 MB）不入库。`git clone` 后仍需执行第 1 步补齐核心，
+> （`cores/*.data`，仅 plain 变体 25 个约 29.4 MB）不入库。`git clone` 后仍需执行第 1 步补齐核心，
 > 否则打包出的应用没有模拟器内核。也可用环境变量指定：
 > `EJS_SRC=/path/to/emulatorjs/data tools/build-www.sh`。完整说明见
 > [docs/03-build.md](docs/03-build.md)。

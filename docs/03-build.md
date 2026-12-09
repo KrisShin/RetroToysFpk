@@ -28,7 +28,7 @@ fnpack build --help
 
 ## 2. 获取 EmulatorJS 运行时
 
-仓库已经入库了运行时的**源码性文件**（`loader.js`、`emulator.min.js`、CSS、`src/`、`compression/`、`localization/`、`cores/cores.json` 等），但没有入库体积较大的 wasm 核心二进制（`app/www/emulatorjs/cores/*.data`，四变体合计约 118 MB，已由 `.gitignore` 排除）。clone 后只需补齐这些核心即可打包。
+仓库已经入库了运行时的**源码性文件**（`loader.js`、`emulator.min.js`、CSS、`src/`、`compression/`、`localization/`、`cores/cores.json` 等），但没有入库体积较大的 wasm 核心二进制（`app/www/emulatorjs/cores/*.data`，仅 plain 变体 25 个约 29.4 MB，已由 `.gitignore` 排除）。clone 后只需补齐这些核心即可打包。
 
 > **4.3.0-pre 是上游预发布版。** 上游明确说明核心与旧版本不通用，JS、`version.json`、`cores/*.data` 必须成对替换；不要只换其中一部分。当前定位是连发能力验证批，不是默认生产升级。
 
@@ -73,16 +73,15 @@ EJS_SRC=~/EmulatorJS/data tools/build-www.sh
 
 - 复制 `loader.js`、CSS、`src/`（含新增的 `src/vendor/`）、`compression/`，并写入真实的 `version.json`（上游发布包里的版本文件仍停留在 4.2.3）；
 - 先清空再复制 `cores/*.data` 与 `cores/reports/`，避免 4.2.3 核心混入；
-- 按 24 种机型清单复制 25 个核心的 `-wasm.data` / `-legacy-wasm.data` / `-thread-wasm.data` / `-thread-legacy-wasm.data`（共 100 个文件；打包时只保留 plain WebGL2 变体，约 29 MB）；
+- 按 24 种机型清单复制 25 个核心的 plain WebGL2 变体 `-wasm.data`（约 29.4 MB；legacy/thread 变体不复制，开发目录与交付物一致）；
 - 复制 `cores/cores.json`、`cores/reports/*.json` 与 `LICENSE`；
 - **不会覆盖已存在的 `emulator.min.js` 与 `localization/zh.json`**；若 `emulator.min.js` 缺失，用 `tools/patch-ejs-zh.mjs` 从上游生成汉化版（见第 5 节）。
 
 完成后检查：
 
 ```bash
-du -sh app/www/emulatorjs                 # 约 121 MB
-find app/www/emulatorjs/cores -name '*.data' | wc -l   # 100
-find app/www/emulatorjs/cores -maxdepth 1 -name '*-wasm.data' ! -name '*-thread*' ! -name '*-legacy*' | wc -l  # 25（打包实际只带这些）
+du -sh app/www/emulatorjs                 # 约 32 MB
+find app/www/emulatorjs/cores -maxdepth 1 -name '*.data' | wc -l   # 25（全部为 plain 变体）
 ```
 
 ---
@@ -192,7 +191,7 @@ node app/server/server.js
 |---|---|
 | `package.sh` 报 `app/www/emulatorjs 不完整` | 未执行 `tools/build-www.sh`，缺少 `loader.js` 或核心 |
 | 模拟器能启动但游戏黑屏 / 无画面 | 确认 `cores/*.data` 与 `cores/cores.json` 均已生成；检查浏览器控制台是否 404 |
-| 重新 clone 后包体很小（约 3 MB） | 正常，wasm 核心未入库，执行一次 `build-www.sh` 后会恢复到约 121 MB |
+| 重新 clone 后包体很小（约 3 MB） | 正常，wasm 核心未入库，执行一次 `build-www.sh` 后会恢复到约 32 MB |
 | 设置菜单又变回英文 | `emulator.min.js` 或 `zh.json` 被上游文件覆盖，恢复仓库版本即可 |
 | `build-www.sh` 报 `emulator.min.js 不是 4.3.0-pre 构建产物` | 仓库里仍是旧的 4.2.3 汉化文件；删除后重跑脚本，或用 `tools/patch-ejs-zh.mjs` 从 4.3 上游重新生成 |
 | 网关部署后 `/api/*` 返回 401 | 请求没有经过飞牛网关，缺少 `X-Trim-Userid`；本地调试请勿设置 `SOCKET_PATH` |

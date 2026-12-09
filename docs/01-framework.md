@@ -70,7 +70,7 @@
 | 维度 | 结论 |
 |---|---|
 | 模拟器位置 | 浏览器端运行，NAS 只负责文件与存档 |
-| 包体积 | 约 33 MB（25 个 plain wasm 核心 ≈29.4 MB + 前端 + 后端；开发目录含四变体时约 121 MB） |
+| 包体积 | 约 33 MB（25 个 plain wasm 核心 ≈29.4 MB + 前端 + 后端；开发目录同样只保留 plain，约 32 MB） |
 | 架构 | `platform=all`，Node 与 wasm 均与 CPU 架构无关 |
 | 依赖 | `install_dep_apps=nodejs_v24` |
 | 权限 | `run-as=package`，非 root |
@@ -108,7 +108,7 @@
 
 - **零 npm 依赖**：仅使用 `node:http` / `node:fs` / `node:crypto`，无 `node_modules`，降低供应链与审核风险。
 - **完全离线**：`EJS_pathtodata = new URL("emulatorjs/", document.baseURI).href`，不请求 `cdn.emulatorjs.org`；4.3 loader 会给相对路径补 `../`，页面又注入 `<base>`，因此必须传绝对 URL。
-- **只发布 plain 核心**：开发目录保留四变体，`tools/package.sh` 打包时删除 legacy/thread 变体，最终每个核心只带 `-wasm.data`，25 个约 29 MB；前端强制 `webgl2Enabled=enabled`、`ejs_threads=disabled`，不会请求不存在的变体。
+- **只保留 plain 核心**：`tools/build-www.sh` 只复制 `<core>-wasm.data`，开发目录与交付物一致（25 个约 29 MB）；`tools/package.sh` 仍保留 staging 裁剪作为旧工作区/手动放入变体的防御。前端强制 `webgl2Enabled=enabled`、`ejs_threads=disabled`，且 min.js 固定拼 plain 文件名，不会请求不存在的变体。
 - **存档接管**：使用 `EJS_onSaveState` / `EJS_onLoadState` / `EJS_onSaveSave` / `EJS_onLoadSave` 四个钩子上传 NAS；4.3 不再传递 `EJS_disableDatabases`，改用 `EJS_cacheConfig.enabled=false` 关闭 EJS 自带缓存（ROM 由 `RT_ROM_CACHE` 管理）。
 - **自动存档**：EmulatorJS 的 `EJS_fixedSaveInterval` 不可靠，前端自建 60 秒定时器调用 `getSaveFile()`。
 - **连发**：4.3 新增 `Autofire` / `Autofire Interval`，通过「控制设置」按按键开启，默认 100ms；键盘、虚拟手柄、物理手柄统一走该状态。
@@ -239,4 +239,4 @@ ${TRIM_PKGVAR}/
 - 开放 API：<https://developer.fnnas.com/api/>
 - EmulatorJS：<https://github.com/EmulatorJS/EmulatorJS>（GPLv3，v4.3.0-pre 验证批）
 - 参考实现：`chickenbox/EmulatorFpk`（依赖公网 CDN，本项目改为全离线）
-- 本机实测：25 核心四变体开发目录 ≈118 MB，打包 plain-only 核心 ≈29.4 MB；fnOS 1.2.1202；Node v24.22.3
+- 本机实测：25 个 plain 核心开发目录约 32 MB（此前带四变体约 121 MB），打包后核心 ≈29.4 MB；fnOS 1.2.1202；Node v24.22.3

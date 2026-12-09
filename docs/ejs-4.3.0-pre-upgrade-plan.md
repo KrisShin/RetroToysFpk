@@ -30,7 +30,7 @@
 | 解压模块 | 5 个文件 | 5 个文件，逐字节一致 | 保留/原样复制 |
 | 本地化 | `en-US.json` 337 键、`zh-CN.json` 409 键 | 22 个语言 JSON + `README.md`，命名规范化为 `en.json`、`zh.json` 等 | 迁移为 `en.json`、`zh.json` |
 | 版本文件 | `version.json` = 4.2.3 | 上游 `version.json` 仍是 4.2.3（未更新） | 由构建脚本写入真实的 4.3.0-pre |
-| 核心 | 25 个 × 4 变体 = 100 个，约 118 MB | 49 个核心 × 4 变体（白名单 25 个齐全），核心二进制与 4.2.3 不通用 | 白名单 25 个全部换为 4.3 发行版二进制 |
+| 核心 | 25 个 × 4 变体 = 100 个，约 118 MB | 49 个核心 × 4 变体（白名单 25 个齐全），核心二进制与 4.2.3 不通用 | 白名单 25 个换为 4.3 plain 变体；不再复制四变体 |
 
 补充：上游发行包中的 `localization/retroarch.json` 未被 `loader.js` / `src/` 引用，不纳入；`emulator.min.js.map` 不纳入；其余 21 个语言文件不纳入，最终只保留 `en`、`zh`，减小包体并避免死文件。
 
@@ -51,7 +51,7 @@
 | thread `*-thread-wasm.data` | 25 个 / 29.6 MB | 51 个 / 69.9 MB |
 | thread-legacy `*-thread-legacy-wasm.data` | 25 个 / 29.6 MB | 49 个 / 61.7 MB |
 
-开发目录四变体合计 100 个文件、约 118 MB（整个 `app/www/emulatorjs/` 约 121 MB）。`tools/package.sh` 继续在打包暂存区删除非 plain 变体，最终 fpk 只含 25 个 plain WebGL2 核心，约 29.4 MB。
+upstream 发行包四变体齐全，但本应用开发目录原先也照搬了四变体（100 个文件、约 118 MB，整个 `app/www/emulatorjs/` 约 121 MB）。经审阅确认，四变体在运行时完全用不到，现已改为**只复制 plain 变体**：开发目录与最终 fpk 一致，25 个文件、约 29.4 MB。`tools/package.sh` 仍保留打包暂存区裁剪作为旧工作区的防御。详见第 8 节。
 
 ---
 
@@ -65,7 +65,7 @@
 - `src/` 整体（含 `vendor/`）
 - `compression/`（内容未变，仍走构建脚本复制，保证一致性）
 - `cores/cores.json`、`cores/README.md`、`cores/reports/*.json`
-- 白名单 25 个核心的四变体
+- 白名单 25 个核心的 plain 变体（`*-wasm.data`；legacy/thread 变体不再复制）
 - `localization/en.json`、`localization/zh.json`
 
 不复制：`.map`、`retroarch.json`、其余语言、上游 `version.json`（内容过期）。
@@ -147,6 +147,7 @@ window.EJS_cacheConfig = { enabled: false, cacheMaxSizeMB: 512, cacheMaxAgeMins:
 - `compression/` 使用 `cp -a`；
 - 本地化只处理 `en`、`zh`，删除旧的 `en-US.json` / `zh-CN.json`；
 - 核心复制前清理旧 `cores/*.data` 与 `cores/reports/`，避免 4.2.3 二进制混入；
+- 核心只复制 plain 变体 `<core>-wasm.data`，不再复制 legacy/thread/thread-legacy，开发目录与 fpk 保持一致；
 - 若 `emulator.min.js` 不存在，调用 `tools/patch-ejs-zh.mjs` 生成，而不是直接复制英文原版；
 - 若 `emulator.min.js` 已存在，校验其中包含 `4.3.0-pre` 版本串，防止误用旧汉化文件。
 
@@ -258,8 +259,8 @@ tools/build-www.sh /path/to/EmulatorJS-4.2.3/data   # 重新生成 4.2.3 核心
 | 连发能力 | 统计 `emulator.min.js` 中 `autofire` / `Autofire` | 存在且大于 0 |
 | 中文连发 | `zh.json` 中 `Autofire` / `Autofire Interval` | 值为「连发」「连发间隔」 |
 | 版本 | `version.json` / min.js 内版本串 | `4.3.0-pre` |
-| 核心 | 白名单 25 个 × 4 变体存在 | 100 个文件 |
-| 构建 | `tools/build-www.sh` 指向 4.3 发行包 | 成功，输出 100 个核心 |
+| 核心 | 白名单 25 个 plain 变体存在 | 25 个文件，无非 plain 残留 |
+| 构建 | `tools/build-www.sh` 指向 4.3 发行包 | 成功，输出 25 个核心（约 29.4 MB） |
 | 资源完整性 | 无旧 `src/nipplejs.js`、`src/socket.io.min.js`、`localization/zh-CN.json` | 不存在 |
 | 路径 | `play.js` 中 `EJS_pathtodata` / `EJS_language` / `EJS_cacheConfig` | 符合方案 |
 | 缓存探针 | `node tools/probe-rom-cache-integrity.mjs` | 通过 |
@@ -307,10 +308,73 @@ tools/build-www.sh /path/to/EmulatorJS-4.2.3/data   # 重新生成 4.2.3 核心
 
 执行过程中按源码事实修正了以下内容（均已回写到上文）：
 
-1. **核心体积修正**：方案初稿按 4.2.3 的 34 MB/变体估算，实际 4.3 白名单 plain 为 25 个 / 29.4 MB；四变体合计 100 个 / 118.1 MB，整个运行时 121 MB。打包后实际只带 29.4 MB 核心。
+1. **核心体积修正**：方案初稿按 4.2.3 的 34 MB/变体估算，实际 4.3 白名单 plain 为 25 个 / 29.4 MB；四变体合计 100 个 / 118.1 MB，整个运行时 121 MB。打包后实际只带 29.4 MB 核心。审阅处理后开发目录也已只保留 plain，见第 8 节。
 2. **`src/` 文件数修正**：4.3 是 12 个顶层 JS + `vendor/` 2 个，共 14 个，不是 15 个。
 3. **语言文件数修正**：上游 localization 目录是 22 个语言 JSON + `README.md`；本包只保留 `en.json`、`zh.json`。
 4. **`emulator.min.js` 文本下载缺陷（新增已知问题）**：`downloadFile(..., responseType:"text")` 返回的是 `EJS_CacheItem`，report/cheats 调用方按字符串消费会失败。实测 core report 解析失败并打印 “Core caching will be disabled!”。因本项目 EJS 缓存关闭、核心本地，启动、画面、存档均不受影响；本次不扩大补丁范围去改上游下载器，已在 5.1 第 9 条记录。
 5. **核心报告文件**：构建脚本按上游 `cores/reports/*.json` 全量复制，因此除白名单 25 个外，还带入了 `azahar.json`、`bsnes.json`、`freeintv.json`、`genesis_plus_gx_wide.json` 四个非白名单核心的报告元数据；它们不被现有核心引用，仅占少量体积，不影响运行。
 6. **验证 ROM 限制**：`devdata/roms` 中只有 `240pee.nes`、`cpu.nes`、`nestest.nes` 是有效 NES ROM，其余多为 2–19 字节占位文件。`probe-startup-save-load.mjs` 对占位版 Super Mario 报 `Error: PG`，是无效 ROM 导致的核心拒绝；同一探针换 `240pee.nes` 后 9/9 通过，不视为 4.3 回归。
-7. **未改项**：`manifest`、`app/server/server.js`、版本号、changelog、`?v=`、`install_dep_apps` 均未改；`tools/package.sh` 未改，继续在打包时裁剪非 plain 核心。
+7. **未改项**：`manifest`、`app/server/server.js`、版本号、changelog、`?v=`、`install_dep_apps` 均未改；`tools/package.sh` 的裁剪逻辑未改，仅更新注释。
+
+---
+
+## 8. 实际结果（审阅问题处理）
+
+评审提交 `5424360` 后，打包方提出两项疑问。逐条核实与处理如下。
+
+### 8.1 语言文件回退策略：无需改动
+
+**核实结论**：
+
+- 4.3 `loader.js` 的通用行为描述基本成立：`prepareLanguage()` 在未设置 `EJS_language` 时取系统 locale，`loadLanguage()` 对 `en` / `en-US` 直接返回，因此裸 loader 场景下英文系统用户显示英文。
+- 但「4.2.3 下非中文系统用户会拿到中文」不成立：4.2.3 同样按系统 locale 加载，`en-US` 系统命中的是 `en-US.json`（英文）；只有中文系统才命中 `zh-CN.json`。
+- 更关键的是，**本应用从不依赖自动语言检测**：基线 `0eea8ca` 的 `play.js` 已无条件设置 `window.EJS_language = "zh-CN"`；当前 `play.js:2832` 在注入 `loader.js`（`play.js:2917`）之前无条件设置 `window.EJS_language = "zh"`。
+
+**4.3 实际调用链**（`app/www/emulatorjs/loader.js`）：
+
+1. `prepareLanguage()`：`config.language = window.EJS_language || systemLang` → `"zh"`；
+2. `EJS_disableAutoLang` 未设置（`undefined !== false`），进入 `loadLanguage(config)`；
+3. `defaultLangs = ["en", "en-US"]` 不包含 `"zh"`，继续加载；
+4. `getLanguagePath("zh")` → `localization/zh.json`，本包该文件存在 → 加载成功。
+
+因此无论用户系统语言是中文、英文还是其它，4.3 下都会加载 `zh.json`，界面为中文。不存在「非中文系统回退英文」的回归。
+
+**决策：不修改 `play.js`。** 不需要设置 `EJS_disableAutoLang`：
+
+- 设 `true` 与当前 `undefined` 等价，语言包照常加载，属于冗余；
+- 设 `false` 反而会让 `prepareLanguage()` 跳过 `loadLanguage()`，`langJson` 为空，界面退回英文——这正是要避免的结果。
+
+4.3 的判断写成了 `window.EJS_disableAutoLang !== false`，含义是「没有明确要求禁用就加载」，与 4.2.3 第二分支的条件相同；不要按字面把 `disableAutoLang` 理解成「设为 true 就禁用自动语言」。
+
+### 8.2 线程/legacy 核心残留：已改为只取 plain 变体
+
+**交付物确认**：用当前源码执行 `tools/package.sh --nosign` 生成 fpk，解包 `app.tgz` 后统计：
+
+- `www/emulatorjs/cores/*.data` 共 **25 个**，全部为 `<core>-wasm.data`；
+- `-legacy` / `-thread` / `-thread-legacy` 变体 **0 个**；
+- plain 核心合计 **30,867,040 字节（29.44 MiB）**。
+
+结论：最终 fpk 确实只含 25 个 plain 核心，约 29.4 MB。
+
+**开发目录是否需要保留四变体：不需要。** 依据：
+
+- `play.js` 固定 `webgl2Enabled=enabled`、`ejs_threads=disabled`；
+- `tools/patch-ejs-zh.mjs` 已把核心文件名固定为 `this.getCore()+"-wasm.data"`，不会拼 `-legacy` / `-thread`；
+- `tools/package.sh` 原本就会在 staging 删除非 plain 变体，即四变体从未进入交付物；
+- `*.data` 已被 `.gitignore` 排除，所以对 `git status` 和仓库体积无影响；但保留它们会多占约 88 MB 开发盘、拉长打包复制时间，并让评审误以为交付物也带四变体。
+
+**处理**：
+
+- `tools/build-www.sh` 的核心复制循环改为只复制 `$EJS_SRC/cores/$c-wasm.data`；
+- 当前开发目录已清理非 plain 变体：`cores/*.data` 从 100 个降到 25 个，`app/www/emulatorjs/` 从 121 MB 降到约 32 MB；
+- `tools/package.sh` 的 staging 裁剪**保留**（只更新注释），用于清理旧工作区或手动放入的变体；`KEEP_ALL_CORE_VARIANTS=1` 仍可绕过。
+
+复现验证：
+
+```bash
+tools/build-www.sh /path/to/EmulatorJS-4.3.0-pre/data
+find app/www/emulatorjs/cores -maxdepth 1 -name '*.data' | wc -l   # 25
+
+tools/package.sh --nosign
+# 解包 fpk → app.tgz：cores/*.data 为 25 个 plain，合计 29.44 MiB，0 个非 plain
+```

@@ -32,10 +32,11 @@ done
 }
 
 # 精简核心包：我们只随包发布 plain WebGL2 变体（<core>-wasm.data）。
-# 源目录里另有 *-legacy / *-thread / *-thread-legacy 三种变体，共约 100M，
-# 之前默认就走不到（EJS_threads 仅 mgba 且需 crossOriginIsolated），删掉后
-# 前端已强制 webgl2Enabled=enabled、ejs_threads=disabled，EJS 只会请求
-# plain 变体，不会回退外网 CDN。只在 staging 里删，不动源目录。
+# tools/build-www.sh 已只复制 plain 变体，正常开发目录与交付物一致；这里保留
+# 裁剪作为防御，确保旧工作区或手动放入的 *-legacy / *-thread /
+# *-thread-legacy 变体不会被打进 fpk。前端已强制 webgl2Enabled=enabled、
+# ejs_threads=disabled，且 min.js 固定拼 plain 文件名，EJS 只会请求 plain
+# 变体，不会回退外网 CDN。只在 staging 里删，不动源目录。
 # 需要保留全部变体时设 KEEP_ALL_CORE_VARIANTS=1。
 if [ "${KEEP_ALL_CORE_VARIANTS:-0}" != "1" ]; then
     find "${STAGE}/app/www/emulatorjs/cores" -type f \( \
