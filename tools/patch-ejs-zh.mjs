@@ -120,6 +120,13 @@ const patches = [
         1,
     ],
 
+    // 码库固定 URL；EJS 下载缓存默认存 5 天，强制 dontCache 才能热更新条目。
+    [
+        'downloadFile(e,"cheats",null,!0,{responseType:"text",method:"GET"})',
+        'downloadFile(e,"cheats",null,!0,{responseType:"text",method:"GET"},!1,!0)',
+        1,
+    ],
+
     // updateCheatUI 先 resetCheat()，未勾选条目不再回传代码给核心。
     // 某些核心解析多行 GameShark 代码会卡死主线程，即使只是传 enabled=false。
     [

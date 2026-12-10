@@ -28,6 +28,11 @@ if (!dbDirArg) {
 const DB_DIR = path.resolve(dbDirArg);
 const OUT_DIR = path.resolve(outDirArg || path.join("app", "www", "cheats"));
 
+// 人工修订：按系统/游戏/代码精确匹配，重命名误导性描述或补充更可靠的代码。
+const OVERRIDES = JSON.parse(
+    fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "cheat-overrides.json"), "utf8")
+);
+
 /**
  * RetroToys 系统 -> { cht 目录, EmulatorJS 会请求的文件名 }。
  * ejsFiles 只放实际会用到的默认核心；例如 GB/GBC 默认 gambatte -> gb.json，
@@ -164,6 +169,24 @@ let totalBytes = 0;
 
 for (const [systemKey, system] of Object.entries(SYSTEMS)) {
     const { games, files } = loadSystem(system);
+    for (const [gameName, rule] of Object.entries(OVERRIDES[systemKey] || {})) {
+        const list = games[gameName];
+        if (!Array.isArray(list)) continue;
+        const remove = new Set(rule.remove || []);
+        if (remove.size) {
+            for (let i = list.length - 1; i >= 0; i--) {
+                if (remove.has(list[i].code)) list.splice(i, 1);
+            }
+        }
+        for (const cheat of list) {
+            if (rule.rename && rule.rename[cheat.code]) cheat.desc = rule.rename[cheat.code];
+        }
+        for (const extra of rule.add || []) {
+            if (extra && extra.desc && extra.code && !list.some((c) => c.code === extra.code)) {
+                list.push({ desc: extra.desc, code: extra.code });
+            }
+        }
+    }
     const gameCount = Object.keys(games).length;
     let cheatCount = 0;
     for (const list of Object.values(games)) cheatCount += list.length;

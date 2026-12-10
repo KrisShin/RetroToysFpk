@@ -6004,7 +6004,9 @@ class EmulatorJS {
                             this.config.cheatPath + system + ".json";
 
                         const fetchCheatJson = async (url) => {
-                            const res = await this.downloadFile(url, "cheats", null, true, { responseType: "text", method: "GET" });
+                            // 码库按固定 URL 请求；EJS 下载缓存默认会存 5 天，
+                            // 码库热更新后用户会一直拿到旧条目。这里强制不落缓存。
+                            const res = await this.downloadFile(url, "cheats", null, true, { responseType: "text", method: "GET" }, false, true);
                             if (res === -1) return null;
                             return res.data;
                         };
