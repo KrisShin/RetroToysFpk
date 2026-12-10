@@ -1367,6 +1367,10 @@ function installCheatGuard() {
  *  - 记住本游戏手动选过的码库条目，下次打开自动选中（中文 ROM 名无法自动匹配）。
  * 通过 MutationObserver 挂载，不改 EmulatorJS 的菜单结构。
  */
+// 当前游戏内的码库搜索词；关闭/重开「添加作弊」时保留，切换游戏（重新进
+// 播放页）自然清空。
+let cheatFilterQuery = "";
+
 function enhanceCheatGamePicker() {
   const sub = document.querySelector(".ejs_cheat_parent");
   if (!sub) return;
@@ -1374,10 +1378,19 @@ function enhanceCheatGamePicker() {
   if (!select || select.dataset.rtSearch === "1") return;
   select.dataset.rtSearch = "1";
 
+  // 记录完整列表。移动端浏览器不支持 option.hidden 过滤，必须重建 <option>。
+  // 注意 EJS 是异步填充码库的：增强执行时可能只有占位项，后面才 append 510 项，
+  // 所以 fullOptions 需要在首次输入/列表增长时重新抓取。
+  const capture = () =>
+    [...select.options].map((o) => ({ value: o.value, text: o.textContent }));
+  let fullOptions = capture();
+  let filtered = false;
+  const placeholder = fullOptions.find((o) => !o.value) || null;
+
   const key = "rt-cheat-game:" + gameId;
   try {
     const saved = localStorage.getItem(key);
-    if (saved && [...select.options].some((o) => o.value === saved)) {
+    if (saved && allOptions.some((o) => o.value === saved)) {
       select.value = saved;
       select.dispatchEvent(new Event("change"));
     }
@@ -1394,16 +1407,55 @@ function enhanceCheatGamePicker() {
 
   const apply = () => {
     const q = input.value.trim().toLowerCase();
-    for (const opt of select.options) {
-      if (!opt.value) {
-        opt.hidden = false;
-        continue;
-      }
-      const text = (opt.textContent + " " + opt.value).toLowerCase();
-      opt.hidden = !!q && !text.includes(q);
+    cheatFilterQuery = input.value;
+
+    // 列表还没填完时先不要过滤；等 EJS append 完，下一次输入再抓全量。
+    if (!filtered || select.options.length > fullOptions.length) {
+      const now = capture();
+      if (now.length >= fullOptions.length) fullOptions = now;
     }
+    if (!q && select.options.length > 1) fullOptions = capture();
+
+    const selected = select.value;
+    const matched = fullOptions.filter(
+      (o) => o.value && (!q || (o.text + " " + o.value).toLowerCase().includes(q))
+    );
+
+    select.innerHTML = "";
+    if (placeholder) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = placeholder.text;
+      select.appendChild(opt);
+    }
+    for (const item of matched) {
+      const opt = document.createElement("option");
+      opt.value = item.value;
+      opt.textContent = item.text;
+      select.appendChild(opt);
+    }
+
+    const keep = [...select.options].some((o) => o.value === selected);
+    select.value = keep ? selected : "";
+    if (!keep && selected) select.dispatchEvent(new Event("change"));
+    filtered = !!q;
   };
+
+  input.value = cheatFilterQuery;
   input.addEventListener("input", apply);
+  apply();
+
+  // 码库是异步 append 的；如果增强时列表还没到，等它填好后再套用当前搜索词。
+  if (fullOptions.length <= 1) {
+    const timer = setInterval(() => {
+      if (select.options.length > 1) {
+        fullOptions = capture();
+        if (input.value.trim()) apply();
+        clearInterval(timer);
+      }
+    }, 100);
+    setTimeout(() => clearInterval(timer), 5000);
+  }
 
   select.addEventListener("change", () => {
     try {
