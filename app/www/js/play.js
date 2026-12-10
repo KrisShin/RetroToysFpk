@@ -36,6 +36,37 @@ const RT_BUILD = (() => {
   }
 })();
 
+/*
+ * 播放页顶栏空间有限，系统名统一用通用缩写（GBA / SFC / MD …），
+ * 长名称留给游戏库列表。未知机型回退到服务端 label。
+ */
+const SYSTEM_SHORT_LABELS = {
+  nes: "FC",
+  snes: "SFC",
+  gb: "GB",
+  gbc: "GBC",
+  gba: "GBA",
+  segaMD: "MD",
+  sega32x: "32X",
+  segaMS: "SMS",
+  segaGG: "GG",
+  segaCD: "MCD",
+  arcade: "街机",
+  atari2600: "2600",
+  atari7800: "7800",
+  atari5200: "5200",
+  pce: "PCE",
+  ngp: "NGP",
+  ws: "WS",
+  lynx: "Lynx",
+  vb: "VB",
+  coleco: "Coleco",
+  amiga: "Amiga",
+  c64: "C64",
+  cpc: "CPC",
+  zx: "ZX",
+};
+
 const state = {
   game: null,
   system: null,
@@ -3349,7 +3380,13 @@ async function boot() {
 
   document.title = `${state.game.name} · RetroToys`;
   $("#game-name").textContent = state.game.name;
-  $("#game-sub").textContent = `${state.system ? state.system.label : state.game.system} · ${state.core}`;
+  const sysKey = (state.system && state.system.key) || state.game.system;
+  const sysLabel =
+    SYSTEM_SHORT_LABELS[sysKey] ||
+    (state.system && state.system.label) ||
+    state.game.systemLabel ||
+    sysKey;
+  $("#game-sub").textContent = `${sysLabel} · ${state.core}`;
   buildCoreSelect();
   renderSaves();
   // 缓存/ROM 下载可能持续一会儿，先给用户一个可见提示（启动成功后移除）
@@ -3629,7 +3666,6 @@ $("#fullscreen").addEventListener("click", () => {
   }
 });
 
-$("#pad-layout").addEventListener("click", openPadEditor);
 $("#save-state").addEventListener("click", async () => {
   try {
     const gm = window.EJS_emulator?.gameManager;

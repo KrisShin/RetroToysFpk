@@ -67,25 +67,28 @@
 
 ## 6. 落地清单（已完成）
 
-| 目标文件 | 尺寸 | 来源 |
-|---|---|---|
-| `ICON.PNG` | 64×64 | `candidate-b-handheld.svg` |
-| `ICON_256.PNG` | 256×256 | 同上 |
-| `app/ui/images/icon_64.png` | 64×64 | 同上 |
-| `app/ui/images/icon_256.png` | 256×256 | 同上 |
-| `app/www/favicon.png` | 64×64 | 同上 |
-| `docs/logo/candidate-b-handheld-64.png` / `-256.png` | 64 / 256 | 预览留档 |
+正式图标 = 掌机主体 + 右下角 TopUtils 角标，角标取自 `brand/toputils-mark.png`（512×512 透明底），不再从低分辨率截图取样。
 
-重新渲染（改色改形状后执行）：
+| 目标文件 | 尺寸 | 说明 |
+|---|---|---|
+| `ICON.PNG` | 64×64 | 飞牛包图标规范尺寸 |
+| `ICON_256.PNG` | 256×256 | 飞牛包图标规范尺寸 |
+| `app/ui/images/icon_64.png` | **256×256** | 文件名沿用 `icon_64`，实际给 256px：飞牛快捷方式按这个名字取图，高分屏放大时不会发糊 |
+| `app/ui/images/icon_256.png` | 256×256 | 同上 |
+| `app/www/favicon.png` | **256×256** | 浏览器标签页 / 主屏快捷方式 |
+| `app/www/icons/icon-192.png` | 192×192 | `manifest.json`（浏览器主屏快捷方式） |
+| `app/www/icons/icon-512.png` | 512×512 | 同上 |
+| `app/www/icons/apple-touch-icon.png` | 180×180 | iOS / 部分 Android 快捷方式 |
+| `docs/logo/retrotoys-icon-1024.png` | 1024×1024 | 母版留档 |
+| `docs/logo/candidate-b-handheld-64.png` / `-256.png` | 64 / 256 | 旧版无角标预览留档 |
+
+重新生成全部图标位（改色改形状后执行）：
 
 ```bash
-SVG=docs/logo/candidate-b-handheld.svg
-rsvg-convert -w 64  -h 64  $SVG -o ICON.PNG
-rsvg-convert -w 256 -h 256 $SVG -o ICON_256.PNG
-rsvg-convert -w 64  -h 64  $SVG -o app/ui/images/icon_64.png
-rsvg-convert -w 256 -h 256 $SVG -o app/ui/images/icon_256.png
-rsvg-convert -w 64  -h 64  $SVG -o app/www/favicon.png
+python3 tools/build-icons.py
 ```
+
+脚本先按 4× 渲染 1024 母版，再下采样到各尺寸，避免 64px 图标被系统放大后发糊。
 
 ## 7. 不要做
 
