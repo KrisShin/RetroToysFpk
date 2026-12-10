@@ -248,7 +248,7 @@ node app/server/server.js
 | `app/www/emulatorjs/emulator.min.js` | 设置菜单/选项汉化；强制 plain 核心；核心选项名清洗；修复 4.3.0-pre 的 text 下载分支；连发默认 200ms/长按连发/默认连发；菜单栏「关闭」+ 兜底按钮；音量主 gain；`File` ROM 的码库匹配；码库先读系统文件、非 JSON 回退；未勾选金手指不调用 `set_cheat`；游戏下拉中文别名 |
 | `app/www/emulatorjs/localization/zh.json` | 以旧版 409 键中文为基底，补齐 4.3 新键，共 423 键 |
 | `app/www/js/cheat-game-zh.js` | 码库游戏名中文别名、系列前缀、宝可梦多语言版本标记 |
-| `app/www/js/play.js` | 金手指同步/备份/恢复、码库搜索与记忆选择、EJS 运行时构建版本化路径、启动不自动启用金手指 |
+| `app/www/js/play.js` | 金手指同步/备份/恢复、码库搜索与记忆选择、EJS 运行时构建版本化路径、启动不自动启用金手指、AudioContext 输出端 master gain 音量控制 |
 
 `emulator.min.js` 的硬编码汉化与全部打包定制集中在 [`tools/patch-ejs-zh.mjs`](../tools/patch-ejs-zh.mjs)。脚本对每条替换断言出现次数；升级到新的 4.3.x 小版本时，先让 `build-www.sh` 生成一版，再对照失败信息更新补丁。
 

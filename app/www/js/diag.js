@@ -35,6 +35,8 @@
     "method", "wireBytes", "decodedBytes",
     // 金手指码库加载（只记系统键如 gba、条数与错误消息，不含 URL/路径）
     "system",
+    // 音量/静音诊断（AL 上下文数量、主 gain、我们的 master gain、AudioContext 状态）
+    "volume", "contexts", "gain", "masters", "master", "audioState",
   ];
   var FIELD_SET = {};
   for (var i = 0; i < FIELD_KEYS.length; i++) FIELD_SET[FIELD_KEYS[i]] = true;

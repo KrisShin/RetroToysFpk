@@ -1678,35 +1678,104 @@ window.EJS_onLoadSave = async function () {
  * 产生手势后再启动；下面再做一个兜底，处理「已点击但音频仍被挂起」的 WebView。
  */
 /**
- * OpenAL 的 currentCtx 是在核心真正创建音频上下文后才出现的。启动时如果
- * 已经静音/调过音量，EJS 的 setVolume 可能因为 currentCtx 还是 null 而丢失。
- * 这里做一次轻量同步：上下文出现后把主 gain 拉回 emu.volume（静音为 0）。
+ * 音量/静音最终 master。
+ *
+ * 4.3 核心的音频不一定走 Module.AL.currentCtx（实际日志里 contexts 可能一直
+ * 为 0，但声音仍然存在），所以不能只依赖 OpenAL 对象。这里在 AudioNode
+ * 连接 destination 的时候统一插入一个 master GainNode：
+ *
+ *   任意音频节点 -> master GainNode -> AudioDestinationNode
+ *
+ * 这样无论核心用什么 AudioContext / 什么时候创建上下文，音量控制都落在
+ * 同一个最终节点上。netplay 的 MediaStreamDestination 不经过 destination，
+ * 不受影响。
+ */
+const rtAudioMasters = [];
+
+function rtAudioWanted() {
+  const emu = window.EJS_emulator;
+  if (!emu) return 0.5;
+  return emu.muted ? 0 : emu.volume;
+}
+
+function installAudioDestinationHook() {
+  if (typeof AudioNode === "undefined" || AudioNode.prototype.__rtHooked) return;
+  AudioNode.prototype.__rtHooked = true;
+  const origConnect = AudioNode.prototype.connect;
+  AudioNode.prototype.connect = function (dest) {
+    try {
+      if (dest && dest.context && dest === dest.context.destination) {
+        const ac = dest.context;
+        let master = ac.__rtMasterGain;
+        if (!master) {
+          master = ac.createGain();
+          master.gain.value = rtAudioWanted();
+          ac.__rtMasterGain = master;
+          rtAudioMasters.push(master);
+          origConnect.call(master, dest);
+        }
+        return origConnect.apply(this, [master].concat([].slice.call(arguments, 1)));
+      }
+    } catch (e) {}
+    return origConnect.apply(this, arguments);
+  };
+}
+
+/**
+ * 上下文创建晚于 setVolume 时补同步；每 500ms 校准一次所有 master。
+ * 同时把 OpenAL 自己的 context.gain 固定为 1，避免 volume²。
  */
 function installAudioVolumeSync() {
   if (installAudioVolumeSync.timer) return;
   installAudioVolumeSync.timer = setInterval(() => {
     const emu = window.EJS_emulator;
     if (!emu || emu.isNetplay) return;
-    const al = emu.Module && emu.Module.AL;
-    const ctx = al && al.currentCtx;
-    if (!ctx) return;
     const want = emu.muted ? 0 : emu.volume;
     if (!Number.isFinite(want)) return;
-    try {
-      if (ctx.gain && ctx.gain.gain) {
-        if (Math.abs(ctx.gain.gain.value - want) > 0.001) ctx.gain.gain.value = want;
-        return;
-      }
-      if (ctx.sources) {
-        const sources = Array.isArray(ctx.sources) ? ctx.sources : Object.values(ctx.sources);
-        for (const src of sources) {
-          if (src && src.gain && src.gain.gain && Math.abs(src.gain.gain.value - want) > 0.001) {
-            src.gain.gain.value = want;
-          }
+
+    for (const master of rtAudioMasters) {
+      try {
+        if (master && master.gain && Math.abs(master.gain.value - want) > 0.001) {
+          master.gain.value = want;
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
+
+    const al = emu.Module && emu.Module.AL;
+    const ctx = al && al.currentCtx;
+    if (ctx && ctx.gain && ctx.gain.gain) {
+      try {
+        if (Math.abs(ctx.gain.gain.value - 1) > 0.001) ctx.gain.gain.value = 1;
+      } catch (e) {}
+    }
   }, 500);
+}
+
+/** 音量/静音诊断：记录 setVolume 调用后的 AL 上下文状态，便于真机排查。 */
+function installAudioVolumeProbe() {
+  const emu = window.EJS_emulator;
+  if (!emu || emu.__rtVolumeProbe || typeof emu.setVolume !== "function") return;
+  emu.__rtVolumeProbe = true;
+  const orig = emu.setVolume.bind(emu);
+  emu.setVolume = function (volume) {
+    const rv = orig(volume);
+    try {
+      const al = emu.Module && emu.Module.AL;
+      const ctx = al && al.currentCtx;
+      window.RT_DIAG.log("audio_volume", {
+        volume: volume,
+        muted: emu.muted,
+        contexts: al && al.contexts ? Object.keys(al.contexts).length : 0,
+        gain: ctx && ctx.gain && ctx.gain.gain ? ctx.gain.gain.value : null,
+        masters: rtAudioMasters.length,
+        master: rtAudioMasters.length && rtAudioMasters[rtAudioMasters.length - 1].gain
+          ? rtAudioMasters[rtAudioMasters.length - 1].gain.value
+          : null,
+        audioState: ctx && ctx.audioCtx ? ctx.audioCtx.state : null,
+      });
+    } catch (e) {}
+    return rv;
+  };
 }
 
 function getAudioCtx() {
@@ -2517,6 +2586,7 @@ function installRuntimeDiagnostics() {
       cheatPath: window.EJS_cheatPath || "",
     });
     try { installCheatGuard(); } catch (e) {}
+    try { installAudioVolumeProbe(); } catch (e) {}
     try { disablePersistedCheats(); } catch (e) {}
     if (typeof prevReady === "function") return prevReady.apply(this, arguments);
   };
@@ -2524,6 +2594,7 @@ function installRuntimeDiagnostics() {
   window.EJS_onGameStart = function () {
     window.RT_DIAG.log("ejs_start", { gameId });
     try { installCheatGuard(); } catch (e) {}
+    try { installAudioVolumeProbe(); } catch (e) {}
     if (typeof prevStart === "function") return prevStart.apply(this, arguments);
   };
 
@@ -3461,5 +3532,6 @@ $("#recovery-restore")?.addEventListener("click", restoreEmergencyBackup);
 // 只挂 document 级捕获监听，立即可装，不依赖 EJS 的 ready/start 事件时序。
 installCheatGuard();
 watchCheatGamePicker();
+installAudioDestinationHook();
 installAudioVolumeSync();
 boot().catch((e) => showStageMsg("加载失败：" + e.message));
