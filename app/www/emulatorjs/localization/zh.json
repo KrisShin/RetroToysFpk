@@ -411,5 +411,15 @@
     "Autofire": "连发",
     "Autofire Interval": "连发间隔",
     "LOADED STATE FROM BROWSER": "已从浏览器加载状态",
-    "SAVED STATE TO BROWSER": "已将状态保存至浏览器"
+    "SAVED STATE TO BROWSER": "已将状态保存至浏览器",
+    "Import from Database": "从数据库导入",
+    "Game": "游戏",
+    "Cheat": "秘籍",
+    "Select a Cheat": "选择秘籍",
+    "Select a Game": "选择游戏",
+    "Manual Entry - Code": "手动输入 - 代码",
+    "Manual Entry - Description": "手动输入 - 描述",
+    "Long Press Autofire": "长按连发",
+    "Default Autofire": "默认连发",
+    "Off": "关闭"
 }

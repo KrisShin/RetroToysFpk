@@ -144,29 +144,27 @@ class EmulatorJS {
 
                 // Extract the data from the cache item
                 if (cacheItem.files && cacheItem.files.length > 0) {
-                    // If there are files, return the entire cache item
-                    // so the caller can access all extracted files
-                    if (cacheItem.files.length > 0) {
-                        resolve({
-                            data: cacheItem,
-                            headers: {
-                                "content-length": cacheItem.files.reduce((sum, f) => sum + (f.bytes.byteLength || 0), 0)
-                            }
-                        });
-                    } else {
-                        let data = cacheItem.files[0].bytes;
-                        
-                        // Convert to appropriate format based on responseType
-                        if (responseType === "text" || (opts.type && opts.type.toLowerCase() === "text")) {
-                            const decoder = new TextDecoder();
-                            data = decoder.decode(data);
-                            try { data = JSON.parse(data) } catch(e) {}
-                        }
-
+                    const wantsText = responseType === "text" ||
+                        (opts && opts.type && opts.type.toLowerCase() === "text");
+                    // 4.3.0-pre 的原始逻辑在这里写成了 files.length > 0 的重复判断，
+                    // text 分支永远到不了，调用方拿到的是 CacheItem 而不是字符串/JSON。
+                    // 金手指码库和 cores/reports 都依赖 text 下载，因此先处理 text。
+                    if (wantsText) {
+                        const decoder = new TextDecoder();
+                        let data = decoder.decode(cacheItem.files[0].bytes);
+                        try { data = JSON.parse(data) } catch(e) {}
                         resolve({
                             data: data,
                             headers: {
                                 "content-length": data.byteLength || data.length
+                            }
+                        });
+                    } else {
+                        // 非 text：返回整个 cache item，调用方自行消费 files。
+                        resolve({
+                            data: cacheItem,
+                            headers: {
+                                "content-length": cacheItem.files.reduce((sum, f) => sum + (f.bytes.byteLength || 0), 0)
                             }
                         });
                     }
@@ -266,8 +264,9 @@ class EmulatorJS {
                 }
             }
         }
-        this.defaultAutoFireInterval = 100;
+        this.defaultAutoFireInterval = 200;
         this.autofireIntervals = {};
+        this.autofireLongPressTimers = {};
         this.muted = false;
         this.paused = true;
         this.missingLang = [];
@@ -771,7 +770,12 @@ class EmulatorJS {
     getBaseFileName(force) {
         //Only once game and core is loaded
         if (!this.started && !force) return null;
-        if (force && this.config.gameUrl !== "game" && !this.config.gameUrl.startsWith("blob:")) {
+        if (force && this.config.gameUrl instanceof File) {
+            // RetroToys 把 ROM 缓存包成 File 传给 EJS；File 没有 startsWith，
+            // 旧逻辑会在金手指码库加载时抛错，导致「从数据库导入」被隐藏。
+            return this.config.gameUrl.name;
+        }
+        if (force && this.config.gameUrl !== "game" && typeof this.config.gameUrl === "string" && !this.config.gameUrl.startsWith("blob:")) {
             return this.config.gameUrl.split("/").pop().split("#")[0].split("?")[0];
         }
         if (typeof this.config.gameName === "string") {
@@ -2043,15 +2047,43 @@ class EmulatorJS {
                 if (angle < 85 || angle > 95) return;
                 show();
             }
-            if (this.menu.mousemoveListener) this.removeEventListener(this.menu.mousemoveListener);
-            
-            if ((this.preGetSetting("menubarBehavior") || "downward") === "downward") {
+            if (this.menu.mousemoveListener) {
+                this.removeEventListener(this.menu.mousemoveListener);
+                this.menu.mousemoveListener = null;
+            }
+            if (this.menu.clickListener) {
+                this.removeEventListener(this.menu.clickListener);
+                this.menu.clickListener = null;
+            }
+
+            const behavior = this.getSettingValue("menubarBehavior") || "downward";
+            // 关闭自动呼出后必须留一个兜底入口，否则桌面端无法再打开菜单。
+            if (!this.menu.fallbackButton) {
+                const btn = this.createElement("button");
+                btn.type = "button";
+                btn.className = "ejs_menu_fallback";
+                btn.innerText = "菜单";
+                btn.style.cssText = "position:absolute;top:calc(8px + env(safe-area-inset-top,0px));right:calc(8px + env(safe-area-inset-right,0px));z-index:6;padding:4px 9px;border:0;border-radius:999px;background:rgba(0,0,0,.45);color:#fff;font:12px/1.4 sans-serif;cursor:pointer;opacity:.6;";
+                this.addEventListener(btn, "click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    this.menu.toggle();
+                });
+                this.addEventListener(btn, "mouseenter", () => { btn.style.opacity = "1"; });
+                this.addEventListener(btn, "mouseleave", () => { btn.style.opacity = ".6"; });
+                this.elements.parent.appendChild(btn);
+                this.menu.fallbackButton = btn;
+            }
+            this.menu.fallbackButton.style.display = behavior === "disabled" ? "" : "none";
+            // 关闭时完全不挂鼠标监听：菜单只通过右上角「菜单」按钮或显式路径出现。
+            if (behavior === "disabled") return;
+            if (behavior === "downward") {
                 this.menu.mousemoveListener = this.addEventListener(this.elements.parent, "mousemove", mouseListener);
             } else {
                 this.menu.mousemoveListener = this.addEventListener(this.elements.parent, "mousemove", clickListener);
             }
 
-            this.addEventListener(this.elements.parent, "click", clickListener);
+            this.menu.clickListener = this.addEventListener(this.elements.parent, "click", clickListener);
         }
         this.createBottomMenuBarListeners();
 
@@ -2313,10 +2345,27 @@ class EmulatorJS {
 
             const skipLocalAudio = this.isNetplay && this.netplay && this.netplay.setVolume(volume);
 
-            if (!skipLocalAudio && this.Module.AL && this.Module.AL.currentCtx && this.Module.AL.currentCtx.sources) {
-                this.Module.AL.currentCtx.sources.forEach(e => {
-                    e.gain.gain.value = volume;
-                })
+            if (!skipLocalAudio) {
+                // 4.3 使用 rwebaudio 驱动，最终输出走 currentCtx.gain；
+                // 只改 sources 在部分核心上听不到变化。主 gain 和 source gain 都设置。
+                const alCtx = this.Module && this.Module.AL && this.Module.AL.currentCtx;
+                if (alCtx) {
+                    if (alCtx.gain && alCtx.gain.gain) {
+                        alCtx.gain.gain.value = volume;
+                    }
+                    if (alCtx.sources) {
+                        const sources = Array.isArray(alCtx.sources)
+                            ? alCtx.sources
+                            : Object.values(alCtx.sources);
+                        sources.forEach(src => {
+                            try {
+                                if (src && src.gain && src.gain.gain) {
+                                    src.gain.gain.value = volume;
+                                }
+                            } catch (e) {}
+                        });
+                    }
+                }
             }
             if (!this.config.buttonOpts || this.config.buttonOpts.mute !== false) {
                 unmuteButton.style.display = (volume === 0) ? "" : "none";
@@ -3445,13 +3494,13 @@ class EmulatorJS {
                     const autofireCheckbox = this.createElement("input");
                     autofireCheckbox.type = "checkbox";
                     autofireCheckbox.style = "cursor:pointer;";
-                    autofireCheckbox.checked = this.controls[i][k] && this.controls[i][k].autofire === true;
+                    autofireCheckbox.checked = this.isAutofireEnabled(i, k);
                     autofireCheckbox.setAttribute("data-player", i);
                     autofireCheckbox.setAttribute("data-button", k);
 
                     // Update checkbox state when controls change
                     buttonListeners.push(() => {
-                        autofireCheckbox.checked = this.controls[i][k] && this.controls[i][k].autofire === true;
+                        autofireCheckbox.checked = this.isAutofireEnabled(i, k);
                     });
 
                     this.addEventListener(autofireCheckbox, "change", (e) => {
@@ -3462,9 +3511,9 @@ class EmulatorJS {
                             this.controls[playerIdx][buttonIdx] = {};
                         }
                         this.controls[playerIdx][buttonIdx].autofire = e.target.checked;
-                        // Stop any active autofire if unchecked
+                        // 取消勾选时同时清掉正在等待的长按定时器和连发 interval。
                         if (!e.target.checked) {
-                            this.stopAutofire(playerIdx, buttonIdx);
+                            this.endAutofire(playerIdx, buttonIdx, false);
                         }
                         this.saveSettings();
                     });
@@ -3793,7 +3842,53 @@ class EmulatorJS {
     }
     isAutofireEnabled(playerIndex, buttonIndex) {
         const control = this.controls[playerIndex] && this.controls[playerIndex][buttonIndex];
-        return control && control.autofire === true;
+        if (control && typeof control.autofire === "boolean") {
+            return control.autofire;
+        }
+        // 没有逐键设置时使用「默认连发」；用户勾/取消勾会写成显式布尔值。
+        return this.getSettingValue("autofireDefault") === "enabled";
+    }
+    autofireLongPressEnabled() {
+        return this.getSettingValue("autofireLongPress") === "enabled";
+    }
+    /**
+     * 开始连发。alreadyPressed 表示调用方已经发过按下事件（虚拟手柄）。
+     * 长按模式：先按普通按键处理，按住超过 400ms 才开始连发，避免轻点误触。
+     */
+    beginAutofire(playerIndex, buttonIndex, inputValue, alreadyPressed) {
+        const key = `${playerIndex}-${buttonIndex}`;
+        if (this.autofireLongPressTimers[key]) {
+            clearTimeout(this.autofireLongPressTimers[key]);
+            delete this.autofireLongPressTimers[key];
+        }
+        if (!this.autofireLongPressEnabled()) {
+            this.startAutofire(playerIndex, buttonIndex, inputValue);
+            return;
+        }
+        if (!alreadyPressed) {
+            this.gameManager.simulateInput(playerIndex, buttonIndex, inputValue);
+        }
+        this.autofireLongPressTimers[key] = setTimeout(() => {
+            delete this.autofireLongPressTimers[key];
+            if (this.started) {
+                this.startAutofire(playerIndex, buttonIndex, inputValue);
+            }
+        }, 400);
+    }
+    endAutofire(playerIndex, buttonIndex, alreadyPressed) {
+        const key = `${playerIndex}-${buttonIndex}`;
+        if (this.autofireLongPressTimers[key]) {
+            clearTimeout(this.autofireLongPressTimers[key]);
+            delete this.autofireLongPressTimers[key];
+            this.gameManager.simulateInput(playerIndex, buttonIndex, 0);
+            return;
+        }
+        const hadInterval = !!this.autofireIntervals[key];
+        this.stopAutofire(playerIndex, buttonIndex);
+        // 虚拟手柄只在这里补发抬起；键盘/物理手柄由 stopAutofire 统一发 0。
+        if (!hadInterval || alreadyPressed) {
+            this.gameManager.simulateInput(playerIndex, buttonIndex, 0);
+        }
     }
     startAutofire(playerIndex, buttonIndex, inputValue) {
         const key = `${playerIndex}-${buttonIndex}`;
@@ -3802,6 +3897,10 @@ class EmulatorJS {
         }
         let pressed = true;
         const interval = this.getAutofireInterval(playerIndex, buttonIndex);
+        // 先发一次按下：否则第一次 interval 会先发 0，轻点容易完全没反应。
+        if (this.gameManager) {
+            this.gameManager.simulateInput(playerIndex, buttonIndex, inputValue);
+        }
         this.autofireIntervals[key] = setInterval(() => {
             if (this.paused || !this.gameManager) return;
             pressed = !pressed;
@@ -3825,6 +3924,10 @@ class EmulatorJS {
             }
         }
         this.autofireIntervals = {};
+        for (const key in this.autofireLongPressTimers) {
+            clearTimeout(this.autofireLongPressTimers[key]);
+        }
+        this.autofireLongPressTimers = {};
     }
     keyChange(e) {
         if (e.repeat) return;
@@ -3852,7 +3955,9 @@ class EmulatorJS {
                     const value = isKeyUp ? 0 : inputValue;
 
                     if (this.isAutofireEnabled(i, j) && !isAnalog) {
-                        isKeyUp ? this.stopAutofire(i, j) : this.startAutofire(i, j, inputValue);
+                        isKeyUp
+                            ? this.endAutofire(i, j, false)
+                            : this.beginAutofire(i, j, inputValue, false);
                     } else {
                         this.gameManager.simulateInput(i, j, value);
                     }
@@ -4334,14 +4439,18 @@ class EmulatorJS {
                     if (e.type === "touchend" || e.type === "touchcancel") {
                         e.target.classList.remove("ejs_virtualGamepad_button_down");
                         window.setTimeout(() => {
-                            this.stopAutofire(0, value);
-                            this.gameManager.simulateInput(0, value, 0);
+                            if (this.isAutofireEnabled(0, value) && !isAnalog) {
+                                this.endAutofire(0, value, true);
+                            } else {
+                                this.gameManager.simulateInput(0, value, 0);
+                            }
                         })
                     } else {
                         e.target.classList.add("ejs_virtualGamepad_button_down");
                         this.gameManager.simulateInput(0, value, downValue);
                         if (this.isAutofireEnabled(0, value) && !isAnalog) {
-                            this.startAutofire(0, value, downValue);
+                            // 已经发过按下事件，长按模式不需要再补发
+                            this.beginAutofire(0, value, downValue, true);
                         }
                     }
                 })
@@ -5074,7 +5183,7 @@ class EmulatorJS {
         }
     }
     getSettingValue(id) {
-        return this.allSettings[id] || this.settings[id] || null;
+        return this.allSettings[id] || (this.settings && this.settings[id]) || null;
     }
     setupSettingsMenu() {
         this.settingsMenu = this.createElement("div");
@@ -5524,6 +5633,7 @@ class EmulatorJS {
         addToMenu(this.localization("Menubar Mouse Trigger"), "menubarBehavior", {
             "downward": this.localization("Downward Movement"),
             "anywhere": this.localization("Movement Anywhere"),
+            "disabled": this.localization("Off"),
         }, "downward", inputOptions, true);
 
         addToMenu(this.localization("Direct Keyboard Input"), "keyboardInput", {
@@ -5547,7 +5657,17 @@ class EmulatorJS {
             "100": "100ms",
             "200": "200ms",
             "500": "500ms",
-        }, "100", inputOptions, true);
+        }, "200", inputOptions, true);
+
+        addToMenu(this.localization("Long Press Autofire"), "autofireLongPress", {
+            "disabled": this.localization("Disabled"),
+            "enabled": this.localization("Enabled"),
+        }, "disabled", inputOptions, true);
+
+        addToMenu(this.localization("Default Autofire"), "autofireDefault", {
+            "disabled": this.localization("Disabled"),
+            "enabled": this.localization("Enabled"),
+        }, "disabled", inputOptions, true);
 
         checkForEmptyMenu(inputOptions);
 
@@ -5889,23 +6009,19 @@ class EmulatorJS {
                             return res.data;
                         };
 
-                        try {
-                            let data = await fetchCheatJson(globalUrl);
-                            if (data === null) {
-                                if (this.debug)
-                                    console.log(
-                                        `[Cheats] cheats.json not found. Trying ${system}.json fallback...`,
-                                    );
-                                data = await fetchCheatJson(systemUrl);
-                                if (data === null) {
-                                    throw new Error(
-                                        `Cheat JSON not found at ${globalUrl} or ${systemUrl}`,
-                                    );
+                        // 解析一次码库响应。downloadFile 的 text 分支会尝试 JSON.parse，
+                        // 但失败时会原样返回字符串；飞牛网关还可能把 404 回退成 200 的
+                        // 前端 HTML。这里统一校验，非 JSON 一律当作本 URL 不可用。
+                        const loadCheatDb = async (url) => {
+                            let data = await fetchCheatJson(url);
+                            if (data === null) return null;
+                            if (typeof data === "string") {
+                                try {
+                                    data = JSON.parse(data);
+                                } catch (e) {
+                                    return null;
                                 }
                             }
-                            // downloadFile tries JSON.parse internally and swallows failures,
-                            // so data may be the already-parsed object or still a string.
-                            if (typeof data === "string") data = JSON.parse(data);
                             if (
                                 data &&
                                 data.data &&
@@ -5914,12 +6030,39 @@ class EmulatorJS {
                             ) {
                                 data = data.data;
                             }
+                            let selected = null;
                             if (data && data.systems && data.systems[system]) {
-                                cheatDB = data.systems[system];
+                                selected = data.systems[system];
                             } else if (data && data[system]) {
-                                cheatDB = data[system];
-                            } else {
-                                cheatDB = data;
+                                selected = data[system];
+                            } else if (data && typeof data === "object") {
+                                selected = data;
+                            }
+                            if (
+                                !selected ||
+                                typeof selected !== "object" ||
+                                Array.isArray(selected)
+                            ) {
+                                return null;
+                            }
+                            return selected;
+                        };
+
+                        try {
+                            // RetroToys 每个系统目录只放 <system>.json。先取系统库，
+                            // 避免先探测不存在的 cheats.json 触发网关的 HTML 回退。
+                            cheatDB = (await loadCheatDb(systemUrl)) || {};
+                            if (!Object.keys(cheatDB).length) {
+                                if (this.debug)
+                                    console.log(
+                                        `[Cheats] ${system}.json not usable. Trying cheats.json fallback...`,
+                                    );
+                                cheatDB = (await loadCheatDb(globalUrl)) || {};
+                            }
+                            if (!Object.keys(cheatDB).length) {
+                                throw new Error(
+                                    `Cheat JSON not found at ${systemUrl} or ${globalUrl}`,
+                                );
                             }
 
                             importDiv.style.display = "";
@@ -5928,7 +6071,12 @@ class EmulatorJS {
                             gameNames.forEach((name) => {
                                 const opt = this.createElement("option");
                                 opt.value = name;
-                                opt.innerText = name;
+                                // 只改显示名；value 必须保持英文原名，码库查找和
+                                // ROM 自动匹配都依赖它。
+                                opt.innerText =
+                                    typeof window.RT_cheatGameLabel === "function"
+                                        ? window.RT_cheatGameLabel(name)
+                                        : name;
                                 gameSelectUI.select.appendChild(opt);
                             });
 
@@ -5968,12 +6116,30 @@ class EmulatorJS {
                             }
 
                             loadCheatList(gameSelectUI.select.value);
+                            try {
+                                window.RT_DIAG &&
+                                    window.RT_DIAG.log("cheat_db", {
+                                        result: "ok",
+                                        stage: "load",
+                                        system: system,
+                                        count: gameNames.length,
+                                    });
+                            } catch (e) {}
                         } catch (e) {
                             if (this.debug)
                                 console.error(
                                     "Cheat file load error:",
                                     e.message,
                                 );
+                            try {
+                                window.RT_DIAG &&
+                                    window.RT_DIAG.log("cheat_db", {
+                                        result: "error",
+                                        stage: "load",
+                                        system: system,
+                                        detail: e.message,
+                                    });
+                            } catch (err) {}
                             importDiv.style.display = "none";
                             cheatDB = {};
                             loadCheatList(null);
@@ -6106,7 +6272,11 @@ class EmulatorJS {
                 });
             }
             this.elements.cheatRows.appendChild(row);
-            this.cheatChanged(checked, code, i);
+            // updateCheatUI 前面已经 resetCheat()；未勾选的条目不必再回传给核心。
+            // 某些核心解析多行 GameShark 代码时会卡死主线程，尤其是仅仅为了
+            // “关闭”而传一次代码字符串。运行时手动取消勾选仍会走 label 的
+            // cheatChanged(false) 分支，保证能关闭已启用的金手指。
+            if (checked) this.cheatChanged(checked, code, i);
         };
         this.gameManager.resetCheat();
         for (let i = 0; i < this.cheats.length; i++) {

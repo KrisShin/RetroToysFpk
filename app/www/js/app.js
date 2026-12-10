@@ -209,7 +209,7 @@ function renderEmptyState() {
   if (hint) hint.hidden = !libraryEmpty;
   if (libraryEmpty) {
     h2.textContent = "还没有识别到游戏";
-    desc.innerHTML = '把 ROM 文件放进共享目录 <code>com.kris.retrotoys/roms</code>（可在文件管理器中看到），再点右上角「扫描」。';
+    desc.innerHTML = '把 ROM 文件放进共享目录 <code>com.kris.retrotoys/roms</code>，或在应用中心授权外部 ROM 目录，再点右上角「扫描」即可识别；新增授权目录无需重启应用。';
     return;
   }
   if (state.query) {

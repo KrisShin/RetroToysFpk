@@ -87,7 +87,12 @@ class EJS_COMPRESSION {
                 path = "compression/libunrar.js";
                 obj = "rar";
             }
-            const res = await this.EJS.downloadFile(path, this.EJS.downloadType.support.name, null, false, { responseType: "text", method: "GET" }, false, this.EJS.downloadType.support.dontCache);
+            // 7z/zip worker 需要原始 JS 字节（CacheItem.files[0].bytes），
+            // 只有 rar 是把 libunrar.js 当文本拼进脚本。
+            const res = await this.EJS.downloadFile(path, this.EJS.downloadType.support.name, null, false, {
+                responseType: method === "rar" ? "text" : "arraybuffer",
+                method: "GET"
+            }, false, this.EJS.downloadType.support.dontCache);
             if (res === -1) {
                 this.EJS.startGameError(this.EJS.localization("Network Error"));
                 return;
@@ -98,7 +103,8 @@ class EJS_COMPRESSION {
                     this.EJS.startGameError(this.EJS.localization("Network Error"));
                     return;
                 }
-                const path = URL.createObjectURL(new Blob([res2.data], { type: "application/wasm" }));
+                const wasmBytes = res2.data && res2.data.files ? res2.data.files[0].bytes : res2.data;
+                const path = URL.createObjectURL(new Blob([wasmBytes], { type: "application/wasm" }));
                 let script = `
                     let dataToPass = [];
                     Module = {

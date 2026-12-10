@@ -8,5 +8,8 @@
         "name": "com.kris.retrotoys/saves"
       }
     ]
-  }
+  },
+  "api-scope": [
+    "trim.file.sharedAccess"
+  ]
 }

@@ -15,11 +15,20 @@
 
 | 项 | 状态 |
 |---|---|
-| 功能开发 | ✅ 1.0.0 功能完成（24 种机型、游戏库、存档、BIOS） |
+| 功能开发 | ✅ 1.1.7 功能完成（24 种机型、游戏库、存档、BIOS、金手指账号同步 + 离线码库 + 中文描述/游戏名标记） |
 | 本地打包 | ✅ `fnpack build --nosign` 通过 |
 | 本地安装验证 | ✅ 生命周期脚本 / 网关 Socket / 用户身份校验已模拟验证 |
 | 开发者证书与签名 | ✅ 证书已导入，`tools/package.sh` 默认构建签名包 |
 | 商店文案与审核说明 | 🟡 已起草（[docs/02-store-listing.md](docs/02-store-listing.md)），截图待补 |
+
+### 1.1.7 亮点
+
+- **金手指码库**：内置 libretro-database 转换的离线码库（16 个系统、11,774 个游戏、228,308 条代码），支持账号同步、手动输入与「从数据库导入」。
+- **中文体验**：常用作弊码描述离线汉化（宝可梦系列全覆盖）；游戏名提供中文别名/系列前缀，德/法/西/意/日语言版本带地区标记，下拉框支持中英文搜索并记住每个 ROM 上次选择。
+- **金手指前备份**：首次启用金手指前自动保存一份专用备份（优先即时存档，核心不支持时用游戏内存档），侧栏可一键恢复并自动关闭所有金手指。
+- **核心升级**：25 个核心全部切换到 EmulatorJS 4.3.0-pre 构建，修复 `EmulatorJSGetState is not a function`，即时存档恢复可用。
+- **缓存修复**：EmulatorJS 运行时改用带构建号的路径，彻底绕过浏览器/WebView 的旧 4.2.3 缓存。
+- **稳定性**：启动时不再自动应用金手指；修复开始游戏白屏/卡死、音量/静音无效、mGBA 核心缺失、压缩 worker 卡 100% 等问题。
 
 ## 支持机型（24 种，仅轻量档）
 
@@ -44,6 +53,10 @@
 1. 安装 `com.kris.retrotoys.fpk` 后，在文件管理器中找到共享目录 `com.kris.retrotoys/roms`，把 ROM 按机型放进子目录（如 `nes/`、`gba/`、`arcade/`）。**不需要把 ROM 复制到应用自身目录**；安装时飞牛会自动创建并授权该共享目录，应用启动时直接扫描它。
 2. 打开飞牛桌面上的 **RetroToys** 图标，点击右上角「扫描」。
 3. 选择游戏即可游玩。存档写入共享目录 `com.kris.retrotoys/saves/{用户ID}/`，不同飞牛账号互相隔离。
+4. 也可在应用中心「授权目录」追加外部 ROM 目录；回到应用点「扫描」即可识别，**无需重启**。
+5. 金手指：游戏中打开菜单 →「秘籍」→「添加作弊」。可以从内置数据库导入（按游戏搜索，中文/English 均可），也可以手动输入。首次启用某条金手指前会自动创建「金手指前备份」，之后可在侧栏一键恢复。
+
+> 金手指不会随游戏启动自动启用，每次进入游戏后需要在菜单里手动勾选；勾选动作本身会先触发备份，避免坏代码直接改坏当前进度。
 
 > 关于「挂载目录」：飞牛 fpk 的 `TRIM_DATA_SHARE_PATHS` 是应用包 `config/resource` 声明、安装时由系统创建并授权的数据共享目录列表（冒号分隔），**不是**用户在「应用设置」里随意改绑的路径。本应用按顺序把第一个共享目录当作 ROM 根目录、第二个当作存档目录；用户把 ROM 放入 `com.kris.retrotoys/roms` 即可被自动扫描，不应改动存档目录。若确有额外 ROM 挂载目录，可由部署者在 environment 追加 `RETRO_ROM_DIRS`（多个路径用冒号分隔），启动脚本会与默认 ROM 目录合并后全部扫描；`info.log` 会逐条打印每个 ROM 根目录及用途。
 
@@ -57,7 +70,7 @@ BIOS 由管理员在应用内上传到 `${TRIM_PKGVAR}/bios/<system>/`，按必�
 ## 构建
 
 > **`app/www/emulatorjs/` 的源码与汉化文件已入库**，但 wasm 核心二进制
-> （`cores/*.data`，仅 plain 变体 25 个约 29.4 MB）不入库。`git clone` 后仍需执行第 1 步补齐核心，
+> （`cores/*.data`，仅 plain 变体 25 个约 30 MB，必须使用 **4.3.0-pre** 构建，含 `EmulatorJSGetState`）不入库。`git clone` 后仍需执行第 1 步补齐核心，
 > 否则打包出的应用没有模拟器内核。也可用环境变量指定：
 > `EJS_SRC=/path/to/emulatorjs/data tools/build-www.sh`。完整说明见
 > [docs/03-build.md](docs/03-build.md)。
@@ -106,6 +119,8 @@ app/
   ui/images/             入口图标
   www/                   前端
   www/emulatorjs/        离线 EmulatorJS 运行时（源码入库；wasm 核心由 build-www.sh 生成）
+  www/cheats/            离线金手指码库（CC-BY-SA 4.0，中文描述）
+  www/js/cheat-game-zh.js 码库游戏名中文别名/多语言标记
 cmd/main                 start / stop / status 生命周期脚本
 config/privilege         run-as=package
 config/resource          com.kris.retrotoys/roms、com.kris.retrotoys/saves 共享目录
@@ -113,6 +128,9 @@ devdata/                 本地测试数据（已忽略，不随包分发）
 docs/                    方案与实施文档
 tools/build-www.sh       组装离线运行时
 tools/package.sh         干净打包（临时目录 staging）
+tools/build-cheats.mjs   从 libretro-database 生成金手指码库
+tools/cheat-zh.mjs       金手指描述离线汉化规则
+tools/translate-cheats.mjs 对已生成码库批量汉化
 ```
 
 ## 数据与安全

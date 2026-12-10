@@ -27,13 +27,20 @@ const GATEWAY_PREFIX = (process.env.GATEWAY_PREFIX || "/app/com-kris-retrotoys")
 const WWW_DIR = path.resolve(process.env.RETRO_WWW_DIR || path.join(__dirname, "..", "www"));
 const DATA_DIR = path.resolve(process.env.RETRO_DATA_DIR || path.join(__dirname, "..", "..", "devdata", "data"));
 const SAVE_DIR = path.resolve(process.env.RETRO_SAVE_DIR || path.join(DATA_DIR, "saves"));
-const ROM_DIRS = (process.env.RETRO_ROM_DIRS || path.join(__dirname, "..", "..", "devdata", "roms"))
+const BASE_ROM_DIRS = (process.env.RETRO_ROM_DIRS || path.join(__dirname, "..", "..", "devdata", "roms"))
   // 用平台分隔符：Linux/fnOS 是冒号；Windows 本地调试是分号，
   // 否则 "D:\roms" 会被冒号拆成 "D" 和 "\roms"。
   .split(path.delimiter)
   .map((p) => p.trim())
   .filter(Boolean)
   .map((p) => path.resolve(p));
+let ROM_DIRS = BASE_ROM_DIRS.slice();
+
+// 应用中心「授权目录」写入的路径在启动时通过 TRIM_DATA_ACCESSIBLE_PATHS
+// 注入；新增授权后环境变量不会变化，必须走开放 API 动态查询才能免重启。
+const AUTH_SCOPE_SOCKET = process.env.RETROTOYS_AUTH_SOCKET || "/var/run/trim_open_gateway_apiscope.socket";
+const AUTH_APP_NAME = "com.kris.retrotoys";
+const ROM_DIRS_STATE = path.join(SAVE_DIR, ".retrotoys", "config", "rom-dirs.json");
 
 // 1.1.5：逐个打印 ROM 根目录及其来源，便于确认用户挂载目录是否被扫描。
 // 不记录 URL/token，路径是本 NAS 上的本地目录。
@@ -88,8 +95,16 @@ function computeBuildId() {
     path.join(WWW_DIR, "js", "rom-cache.js"),
     path.join(WWW_DIR, "js", "app.js"),
     path.join(WWW_DIR, "js", "play.js"),
+    path.join(WWW_DIR, "js", "cheat-game-zh.js"),
     path.join(WWW_DIR, "css", "style.css"),
     path.join(WWW_DIR, "css", "play.css"),
+    // EmulatorJS 运行时文件名不带版本号（loader.js 再动态 import
+    // emulator.min.js 与 src/*），升级时只换内容不换路径。把关键文件纳入
+    // 构建指纹，至少让 X-Retro-Build 与版本观测能反映运行时变化。
+    path.join(WWW_DIR, "emulatorjs", "version.json"),
+    path.join(WWW_DIR, "emulatorjs", "loader.js"),
+    path.join(WWW_DIR, "emulatorjs", "emulator.min.js"),
+    path.join(WWW_DIR, "emulatorjs", "emulator.min.css"),
   ];
   const h = crypto.createHash("sha256");
   h.update(`retrotoys-build\0${APP_VERSION}\0`);
@@ -531,6 +546,114 @@ async function walk(dir, rootIndex, out, depth) {
   }
 }
 
+/**
+ * 动态读取应用中心授权目录。
+ *
+ * 系统在启动脚本环境里注入的 TRIM_DATA_ACCESSIBLE_PATHS 是静态快照；
+ * 用户在应用中心新增授权目录后，只有重启应用才会更新。开放 API
+ * trim.file.getSharedAccessibleFolders 会返回当前真实授权列表，扫描时
+ * 重新查询即可立刻看到新目录，不需要停用/启用应用。
+ */
+function querySharedAccessibleFolders() {
+  return new Promise((resolve) => {
+    const token = process.env.TRIM_API_TOKEN;
+    if (!token) return resolve({ ok: false, paths: [] });
+    const payload = JSON.stringify({
+      reqId: String(Date.now()),
+      req: "trim.file.getSharedAccessibleFolders",
+      appName: AUTH_APP_NAME,
+      data: {},
+    });
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      resolve(value);
+    };
+    let req;
+    try {
+      req = http.request({
+        socketPath: AUTH_SCOPE_SOCKET,
+        path: "/api/v1/trimapp",
+        method: "POST",
+        timeout: 5000,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(payload),
+          Authorization: `Bearer ${token}`,
+        },
+      }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { body += chunk; });
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(body);
+            if (parsed && parsed.code === 0 && parsed.data && Array.isArray(parsed.data.paths)) {
+              finish({ ok: true, paths: parsed.data.paths.filter((p) => typeof p === "string" && p.startsWith("/")) });
+            } else {
+              log("rom-auth-query failed", parsed && parsed.code, parsed && parsed.message);
+              finish({ ok: false, paths: [] });
+            }
+          } catch (e) {
+            log("rom-auth-query parse failed:", e.message);
+            finish({ ok: false, paths: [] });
+          }
+        });
+      });
+    } catch (e) {
+      log("rom-auth-query request failed:", e.message);
+      return finish({ ok: false, paths: [] });
+    }
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", (e) => {
+      log("rom-auth-query error:", e.message);
+      finish({ ok: false, paths: [] });
+    });
+    req.end(payload);
+  });
+}
+
+async function readPersistedRomDirs() {
+  try {
+    const data = JSON.parse(await fsp.readFile(ROM_DIRS_STATE, "utf8"));
+    return Array.isArray(data) ? data.filter((p) => typeof p === "string" && p.startsWith("/")) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writePersistedRomDirs(paths) {
+  try {
+    await ensureDir(path.dirname(ROM_DIRS_STATE));
+    const tmp = `${ROM_DIRS_STATE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    await fsp.writeFile(tmp, JSON.stringify(Array.from(new Set(paths)), null, 2));
+    await fsp.rename(tmp, ROM_DIRS_STATE);
+  } catch (e) {
+    log("rom-dirs state write failed:", e.message);
+  }
+}
+
+async function refreshRomDirsFromAuth() {
+  const { ok, paths } = await querySharedAccessibleFolders();
+  const merged = BASE_ROM_DIRS.slice();
+  const add = async (dir) => {
+    const resolved = path.resolve(dir);
+    if (merged.includes(resolved)) return;
+    const stat = await fsp.stat(resolved).catch(() => null);
+    if (!stat || !stat.isDirectory()) return;
+    merged.push(resolved);
+  };
+  // 本次 API 授权目录优先；API 不可用（旧包/未声明 scope）时读上次保存的记录，
+  // 只要 ACL 还在仍可继续使用。
+  const authorized = ok ? paths : await readPersistedRomDirs();
+  for (const dir of authorized) await add(dir);
+  ROM_DIRS = merged;
+  if (ok) await writePersistedRomDirs(paths);
+  log(`rom-auth-refresh: api=${ok ? "ok" : "unavailable"} authorized=${authorized.length} total=${ROM_DIRS.length}`);
+  return ok;
+}
+
 async function scanLibrary() {
   const started = Date.now();
   const next = new Map();
@@ -618,13 +741,14 @@ function saveDirOf(user, gameId) {
   return path.join(SAVE_DIR, user.id, gameId);
 }
 
-const SLOT_RE = /^(auto|quick|[1-9])$/;
+// cheat：首次启用金手指前自动保存的状态；与普通存档位分开，避免覆盖。
+const SLOT_RE = /^(auto|quick|cheat|[1-9])$/;
 
 async function listSaves(user, gameId) {
   const dir = saveDirOf(user, gameId);
   // backup 是「误触读档前的紧急备份」，故意不放进 states，避免污染正常存档列表；
   // 只把元数据带给前端，用于显示「恢复」入口。
-  const result = { sram: null, states: [], backup: null };
+  const result = { sram: null, states: [], cheat: null, backup: null };
   let entries = [];
   try {
     entries = await fsp.readdir(dir);
@@ -639,10 +763,13 @@ async function listSaves(user, gameId) {
       result.backup = { size: stat.size, updatedAt: stat.mtimeMs };
       continue;
     }
-    const m = /^(auto|quick|[1-9])\.(state|sram)$/.exec(name);
+    const m = /^(auto|quick|cheat|[1-9])\.(state|sram)$/.exec(name);
     if (!m) continue;
     const item = { slot: m[1], kind: m[2], size: stat.size, updatedAt: stat.mtimeMs };
-    if (m[2] === "sram") result.sram = item;
+    if (m[1] === "cheat") {
+      // 新核心支持即时存档时优先用 cheat.state；旧的 cheat.sram 仅作兜底。
+      if (m[2] === "state" || !result.cheat) result.cheat = item;
+    } else if (m[2] === "sram") result.sram = item;
     else result.states.push(item);
   }
   result.states.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -696,6 +823,20 @@ async function sendHtmlWithBase(req, res, abs) {
 async function serveStatic(req, res, urlPath) {
   let rel = urlPath.replace(/^\/+/, "");
   if (rel === "" || rel.endsWith("/")) rel += "index.html";
+  // EmulatorJS 运行时路径带构建指纹：/emulatorjs/v<build>/... 映射回实际
+  // 目录。loader.js 动态 import 的 emulator.min.js、src/*、cores/* 都不带
+  // 查询参数，旧版本被 WebView 按 max-age 缓存后不会再请求；换路径段才能
+  // 强制换缓存键。保留原路径请求以兼容尚未刷新的旧页面。
+  const ejsVersioned = /^emulatorjs\/v[0-9a-f]{6,}\/(.+)$/i.exec(rel);
+  if (ejsVersioned) rel = `emulatorjs/${ejsVersioned[1]}`;
+  // 兼容旧版 EmulatorJS 前端：4.3 的码库加载器会先请求
+  // cheats/<system>/cheats.json。RetroToys 每个系统目录只放 <system>.json，
+  // 这里做同名别名。否则该请求 404，而飞牛网关会把 404 回退成 200 的前端
+  // HTML，前端 JSON.parse 失败后会把「从数据库导入」整块隐藏。
+  if (/^cheats\/[^/]+\/cheats\.json$/.test(rel)) {
+    const systemDir = rel.split("/")[1];
+    rel = `cheats/${systemDir}/${systemDir}.json`;
+  }
   const abs = safeJoin(WWW_DIR, rel);
   if (!abs) return sendError(res, 400, "bad path");
   const stat = await fsp.stat(abs).catch(() => null);
@@ -705,7 +846,12 @@ async function serveStatic(req, res, urlPath) {
   const ext = path.extname(abs).toLowerCase();
   // HTML 需要动态注入 <base>，其余静态资源继续走 sendFile（支持 Range）
   if (ext === ".html" || ext === ".htm") return sendHtmlWithBase(req, res, abs);
-  const cache = rel.startsWith("emulatorjs/") ? "public, max-age=604800" : "no-cache";
+  // EmulatorJS 的 loader.js 会按相对路径动态 import emulator.min.js 和
+  // src/* 模块，这些 URL 不带版本参数。若对 emulatorjs/ 做长缓存，升级后
+  // 浏览器会在 max-age 内继续跑旧运行时（例如 4.3 的连发功能完全看不到）。
+  // 统一改为 no-cache：命中 ETag 时只回 304，未变化不传内容；升级后第一次
+  // 请求就会拿到新文件。ROM 不走这里，/api/games/:id/rom 的缓存策略不受影响。
+  const cache = "no-cache";
   return sendFile(req, res, abs, stat, cache);
 }
 
@@ -894,8 +1040,10 @@ route("GET", "/api/games", async (req, res) => {
 });
 
 route("POST", "/api/library/refresh", async (req, res) => {
+  // 先刷新授权目录，再扫描；新授权的挂载目录无需重启应用。
+  await refreshRomDirsFromAuth();
   await scanLibrary();
-  sendJSON(res, 200, { ok: true, total: library.size, scannedAt: libraryScannedAt });
+  sendJSON(res, 200, { ok: true, total: library.size, scannedAt: libraryScannedAt, romDirs: ROM_DIRS.length });
 });
 
 // 预取候选的实时版本/大小。必须排在 /api/games/:id 之前，否则
@@ -1126,6 +1274,75 @@ route("POST", "/api/games/:id/backup", async (req, res, params) => {
   if (!body.length) return sendError(res, 400, "empty backup");
   const updatedAt = await writeSaveFileAtomic(file, body);
   sendJSON(res, 200, { ok: true, size: body.length, updatedAt });
+});
+
+// --- 金手指
+//
+// 按「用户 + 游戏」存储，和存档同目录，但不参与存档列表解析。EmulatorJS
+// 自己的 localStorage 只在本设备有效；这里把金手指同步到 NAS，换设备/换
+// 浏览器后仍能恢复。存储格式带 version/initialized，便于以后兼容旧数据。
+const CHEAT_MAX_ITEMS = 200;
+const CHEAT_DESC_MAX = 120;
+const CHEAT_CODE_MAX = 512;
+
+function cheatsFileOf(user, gameId) {
+  return path.join(saveDirOf(user, gameId), "cheats.json");
+}
+
+function sanitizeCheats(input) {
+  if (!Array.isArray(input) || input.length > CHEAT_MAX_ITEMS) return null;
+  const out = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const desc = typeof raw.desc === "string" ? raw.desc.trim() : "";
+    const code = typeof raw.code === "string" ? raw.code.trim() : "";
+    if (!desc || !code || desc.length > CHEAT_DESC_MAX || code.length > CHEAT_CODE_MAX) return null;
+    // 描述会通过 EJS 的 innerText 渲染，仍拒绝控制字符，避免把异常字节写盘。
+    if (/[\u0000-\u001f\u007f]/.test(desc) || /[\u0000-\u001f\u007f]/.test(code)) return null;
+    out.push({ desc, code, checked: raw.checked === true });
+  }
+  return out;
+}
+
+async function readCheats(user, gameId) {
+  let data;
+  try {
+    data = JSON.parse(await fsp.readFile(cheatsFileOf(user, gameId), "utf8"));
+  } catch {
+    return { initialized: false, cheats: [] };
+  }
+  const list = Array.isArray(data) ? data : data && Array.isArray(data.cheats) ? data.cheats : [];
+  return { initialized: true, cheats: sanitizeCheats(list) || [] };
+}
+
+async function writeCheats(user, gameId, cheats) {
+  const dir = await ensureDir(saveDirOf(user, gameId));
+  const file = path.join(dir, "cheats.json");
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  await fsp.writeFile(tmp, JSON.stringify({ version: 1, initialized: true, cheats }, null, 2));
+  await fsp.rename(tmp, file);
+}
+
+route("GET", "/api/games/:id/cheats", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  sendJSON(res, 200, await readCheats(currentUser(req), game.id));
+});
+
+route("PUT", "/api/games/:id/cheats", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const user = currentUser(req);
+  let body;
+  try {
+    body = await readJSONBody(req, 256 * 1024);
+  } catch {
+    return sendError(res, 400, "invalid cheats payload");
+  }
+  const cheats = sanitizeCheats(body && body.cheats);
+  if (!cheats) return sendError(res, 400, "invalid cheats payload");
+  await writeCheats(user, game.id, cheats);
+  sendJSON(res, 200, { ok: true, initialized: true, cheats });
 });
 
 // --- 收藏
@@ -1631,6 +1848,7 @@ function start() {
 
   (async () => {
     await ensureDir(DATA_DIR);
+    await refreshRomDirsFromAuth();
     await ensureScan();
     if (SOCKET_PATH) {
       await fsp.rm(SOCKET_PATH, { force: true });

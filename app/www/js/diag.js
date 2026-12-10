@@ -19,6 +19,8 @@
   // 只允许这些字段进入诊断事件；未知字段直接丢弃，避免误传敏感信息。
   var FIELD_KEYS = [
     "gameId", "romVersion", "origin", "ua", "platform", "persisted",
+    // 运行时版本诊断：确认页面实际加载的是哪一版 EmulatorJS / 前端构建
+    "ejsVersion", "build", "cheatPath",
     "usage", "quota", "db", "keys", "bytes", "expectedKey", "actualKey",
     "hit", "miss", "deleted", "reason", "writeError", "elapsedMs",
     "source", "wantRomCache", "touched", "size", "at", "before", "after", "requested",
@@ -31,6 +33,8 @@
     // EJS/运行时阶段调试（只记阶段名、短消息、字节数，不含 URL/路径）
     "stage", "result", "status", "phase", "detail", "len", "byteLength",
     "method", "wireBytes", "decodedBytes",
+    // 金手指码库加载（只记系统键如 gba、条数与错误消息，不含 URL/路径）
+    "system",
   ];
   var FIELD_SET = {};
   for (var i = 0; i < FIELD_KEYS.length; i++) FIELD_SET[FIELD_KEYS[i]] = true;

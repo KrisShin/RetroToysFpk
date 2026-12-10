@@ -25,11 +25,25 @@ const API = (() => {
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const gameId = params.get("id") || "";
+// HTML 会给 play.js 的 src 注入 ?v=<BUILD_ID>；这里读回自己的构建号，
+// 写进诊断事件，下次排查缓存/版本问题时不用再猜实际加载了哪一版前端。
+const RT_BUILD = (() => {
+  try {
+    const src = document.currentScript && document.currentScript.src;
+    return src ? new URL(src).searchParams.get("v") || "" : "";
+  } catch {
+    return "";
+  }
+})();
 
 const state = {
   game: null,
   system: null,
   saves: { sram: null, states: [] },
+  // 金手指：服务端按账号+游戏保存，启动时合并进 EJS；changes 由
+  // EJS 的 saveSettings() 触发回写。
+  cheats: [],
+  cheatsInitialized: false,
   core: "",
   autoSaveTimer: null,
   emulatorReady: false,
@@ -1016,6 +1030,9 @@ const STARTUP_LOAD_RETRY_DELAYS = [500, 1500, 3000];
  *    避免 60 秒后拿新游戏的空存档覆盖 NAS 上的存档。
  */
 async function applyPendingLoad() {
+  try {
+    window.RT_DIAG.log("boot", { phase: "pending_load", result: "enter" });
+  } catch (e) {}
   const pending = state.pendingLoad;
   if (!pending || state.loadApplied || state.loading) return;
   if (!state.loadOnStart) return;
@@ -1119,6 +1136,15 @@ function renderSaves() {
   if (state.saves.sram) {
     rows.push({ slot: "auto", label: "游戏内存档", item: state.saves.sram, kind: "sram" });
   }
+  // 首次启用金手指前自动保存的备份；只读取/删除，不参与普通存档位。
+  if (state.saves.cheat) {
+    rows.push({
+      slot: "cheat",
+      label: state.saves.cheat.kind === "sram" ? "金手指前存档" : "金手指前备份",
+      item: state.saves.cheat,
+      kind: state.saves.cheat.kind,
+    });
+  }
   const order = ["1", "2", "3", "4", "5", "quick"];
   const bySlot = new Map(state.saves.states.map((s) => [s.slot, s]));
   for (const slot of order) {
@@ -1141,6 +1167,14 @@ function renderSaves() {
     timeEl.className = "time";
     timeEl.textContent = r.item ? fmtTime(r.item.updatedAt) : "空";
     el.append(slotEl, timeEl);
+
+    if (r.item && r.slot === "cheat") {
+      const restore = document.createElement("button");
+      restore.title = "关闭金手指并恢复到此备份";
+      restore.textContent = "恢复";
+      restore.addEventListener("click", () => restoreCheatBackup());
+      el.appendChild(restore);
+    }
 
     if (r.item) {
       const del = document.createElement("button");
@@ -1288,6 +1322,206 @@ async function loadStateWithUndo(slot, okMsg) {
   } catch (err) {
     // 读档失败也不丢备份：侧栏「恢复」仍可找回读档前的进度。
     toast("读档失败：" + err.message);
+  }
+}
+
+// ---------------------------------------------------------------- 金手指前备份
+
+let cheatBackupBusy = false;
+
+/**
+ * 首次「未启用 → 启用」某个金手指时，同步抓一份当前状态并上传到 NAS 的
+ * cheat 槽位。抓取发生在点击的捕获阶段，早于 EJS 切换勾选/写入内存，
+ * 因此拿到的是启用金手指之前的状态。已有其他金手指启用时不覆盖。
+ */
+function installCheatGuard() {
+  // 挂在 document 上而不是 cheatMenu：菜单可能在 start 事件之后才创建/替换，
+  // 用捕获阶段监听可以确保无论菜单何时出现都能拦截勾选动作。
+  if (document.__rtCheatGuard) return;
+  document.__rtCheatGuard = true;
+  document.addEventListener(
+    "click",
+    (ev) => {
+      const emu = window.EJS_emulator;
+      if (!emu) return;
+      const target = ev.target;
+      if (!target || typeof target.closest !== "function") return;
+      if (target.closest(".ejs_cheat_row_button")) return; // 删除按钮
+      const row = target.closest(".ejs_cheat_row");
+      if (!row) return;
+      const input = row.querySelector('input[type="checkbox"]');
+      // EJS 只给 label 绑定切换逻辑，点复选框本身不会更新 emu.cheats；
+      // 复选框的 checked 在 click 事件前就已经翻转过，不能用来判断意图。
+      if (!input || target === input) return;
+      if (input.checked) return; // label 点击时 checked 仍是旧值：true = 正在关闭
+      if (Array.isArray(emu.cheats) && emu.cheats.some((c) => c.checked)) return;
+      armCheatBackup();
+    },
+    true
+  );
+}
+
+/**
+ * 「从数据库导入」的游戏下拉增强：
+ *  - 加一个搜索框，中文别名 / 英文原名都能过滤；
+ *  - 记住本游戏手动选过的码库条目，下次打开自动选中（中文 ROM 名无法自动匹配）。
+ * 通过 MutationObserver 挂载，不改 EmulatorJS 的菜单结构。
+ */
+function enhanceCheatGamePicker() {
+  const sub = document.querySelector(".ejs_cheat_parent");
+  if (!sub) return;
+  const select = sub.querySelector("select");
+  if (!select || select.dataset.rtSearch === "1") return;
+  select.dataset.rtSearch = "1";
+
+  const key = "rt-cheat-game:" + gameId;
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved && [...select.options].some((o) => o.value === saved)) {
+      select.value = saved;
+      select.dispatchEvent(new Event("change"));
+    }
+  } catch (e) {}
+
+  const input = document.createElement("input");
+  input.type = "search";
+  input.placeholder = "搜索游戏（中文 / English）";
+  input.setAttribute("autocomplete", "off");
+  input.style.cssText =
+    "width:100%;margin:4px 0 8px;padding:6px 8px;border-radius:4px;" +
+    "border:1px solid #555;background:#222;color:#eee;font-size:13px;";
+  select.parentNode.insertBefore(input, select);
+
+  const apply = () => {
+    const q = input.value.trim().toLowerCase();
+    for (const opt of select.options) {
+      if (!opt.value) {
+        opt.hidden = false;
+        continue;
+      }
+      const text = (opt.textContent + " " + opt.value).toLowerCase();
+      opt.hidden = !!q && !text.includes(q);
+    }
+  };
+  input.addEventListener("input", apply);
+
+  select.addEventListener("change", () => {
+    try {
+      localStorage.setItem(key, select.value);
+    } catch (e) {}
+  });
+}
+
+function watchCheatGamePicker() {
+  // 不用全页 MutationObserver：EJS 启动/运行时 DOM 变动很频繁，逐次执行
+  // document.querySelector 会拖死主线程（表现为白屏、页面卡死）。
+  // 只在点击「添加作弊」后补一次增强，弹窗由该点击处理器同步创建。
+  document.addEventListener(
+    "click",
+    (ev) => {
+      const target = ev.target;
+      if (!target || typeof target.closest !== "function") return;
+      const btn = target.closest(".ejs_button");
+      if (!btn || !/添加作弊|Add Cheat/i.test(btn.innerText || "")) return;
+      setTimeout(enhanceCheatGamePicker, 0);
+    },
+    false
+  );
+}
+
+async function armCheatBackup() {
+  if (cheatBackupBusy) return;
+  const gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+  if (!gm) return;
+  let data = null;
+  let kind = "state";
+  try {
+    data = gm.getState();
+  } catch (e) {
+    // 部分核心没有 EmulatorJSGetState（mGBA 就是），退回游戏内存档。
+    data = null;
+  }
+  if (!data || !data.length) {
+    try {
+      data = gm.getSaveFile();
+      kind = "sram";
+    } catch (e) {
+      data = null;
+    }
+  }
+  if (!data || !data.length) return;
+  cheatBackupBusy = true;
+  try {
+    if (kind === "state") {
+      await uploadState("cheat", data, true);
+      toast("已创建金手指前备份");
+    } else {
+      await uploadCheatSram(data);
+      toast("已创建金手指前游戏内存档备份");
+    }
+  } catch (e) {
+    toast("金手指备份失败：" + e.message);
+  } finally {
+    cheatBackupBusy = false;
+  }
+}
+
+async function uploadCheatSram(data) {
+  if (!data || !data.length) throw new Error("存档为空");
+  const res = await fetch(api(`/api/games/${gameId}/save/cheat`), {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: data,
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  await reloadSaves();
+}
+
+async function restoreCheatBackup() {
+  const emu = window.EJS_emulator;
+  const gm = emu && emu.gameManager;
+  if (!gm) return toast("模拟器还没准备好");
+  const item = state.saves && state.saves.cheat;
+  if (!item) return toast("还没有金手指前备份");
+  const isSram = item.kind === "sram";
+  const yes = await askConfirm(
+    "恢复金手指前存档",
+    isSram
+      ? "将关闭所有金手指，并恢复到首次启用金手指前的游戏内存档；恢复后游戏会重新启动。是否继续？"
+      : "将关闭所有金手指，并恢复到首次启用金手指之前的进度。是否继续？",
+    "恢复"
+  );
+  if (!yes) return;
+  try {
+    if (Array.isArray(emu.cheats)) {
+      emu.cheats.forEach((c) => { c.checked = false; });
+      if (typeof emu.updateCheatUI === "function") emu.updateCheatUI();
+      if (typeof emu.saveSettings === "function") emu.saveSettings();
+    }
+  } catch (e) {}
+  if (!isSram) {
+    await loadStateWithUndo("cheat", "已恢复金手指前存档");
+    return;
+  }
+  try {
+    const res = await fetch(api(`/api/games/${gameId}/save/cheat`));
+    if (!res.ok) throw new Error(res.status === 404 ? "备份为空" : "读取失败");
+    const data = new Uint8Array(await res.arrayBuffer());
+    if (!data.length) throw new Error("备份为空");
+    // 不在运行中的核心上直接写 SRAM / 重启（不同核心的 FS 刷新可能阻塞）。
+    // 把备份覆盖到 auto 存档，下次进入游戏时由现有的 SRAM 预载流程写入核心。
+    const put = await fetch(api(`/api/games/${gameId}/save/auto`), {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: data,
+    });
+    if (!put.ok) throw new Error("HTTP " + put.status);
+    state.sramData = data;
+    state.lastSramHash = rtHashBytes(data);
+    await reloadSaves();
+    toast("已恢复金手指前存档，请退出并重新进入游戏");
+  } catch (e) {
+    toast("恢复失败：" + e.message);
   }
 }
 
@@ -2192,12 +2426,20 @@ function installRuntimeDiagnostics() {
   // EJS 在 loader.js 里检查 typeof window.EJS_ready === "function"。
   const prevReady = window.EJS_ready;
   window.EJS_ready = function () {
-    window.RT_DIAG.log("ejs_ready", { gameId });
+    window.RT_DIAG.log("ejs_ready", {
+      gameId,
+      ejsVersion: (window.EJS_emulator && window.EJS_emulator.ejs_version) || "",
+      build: RT_BUILD,
+      cheatPath: window.EJS_cheatPath || "",
+    });
+    try { installCheatGuard(); } catch (e) {}
+    try { disablePersistedCheats(); } catch (e) {}
     if (typeof prevReady === "function") return prevReady.apply(this, arguments);
   };
   const prevStart = window.EJS_onGameStart;
   window.EJS_onGameStart = function () {
     window.RT_DIAG.log("ejs_start", { gameId });
+    try { installCheatGuard(); } catch (e) {}
     if (typeof prevStart === "function") return prevStart.apply(this, arguments);
   };
 
@@ -2270,6 +2512,7 @@ function clickStartButton() {
   clearTimeout(state.autoStartTimer);
   state.autoStartTimer = 0;
   try {
+    disablePersistedCheats();
     btn.click();
     console.info("[start] 已自动开始游戏");
   } catch (err) {
@@ -2553,8 +2796,139 @@ function onFullscreenChange() {
 document.addEventListener("fullscreenchange", onFullscreenChange);
 document.addEventListener("webkitfullscreenchange", onFullscreenChange);
 
+/**
+ * 金手指同步
+ *
+ * 服务端按「账号 + 游戏」保存，是跨设备的事实源；EJS 自带的 localStorage
+ * 只在服务端尚未初始化时作为一次性迁移来源，避免旧设备上的秘籍把已删除
+ * 的记录反复“复活”。
+ */
+function normalizeCheat(c) {
+  return {
+    desc: String((c && c.desc) || "").trim(),
+    code: String((c && c.code) || "").trim(),
+    checked: !!(c && c.checked === true),
+  };
+}
+function emuCheatList() {
+  const emu = window.EJS_emulator;
+  if (!emu || !Array.isArray(emu.cheats)) return [];
+  return emu.cheats
+    .map(normalizeCheat)
+    // 与后端 API 的限制保持一致：超长/空字段直接丢掉，避免整个 PUT 被 400。
+    .filter((c) => c.desc && c.code && c.desc.length <= 120 && c.code.length <= 512)
+    .slice(0, 200);
+}
+let cheatSyncTimer = 0;
+let cheatSyncInFlight = false;
+let cheatSyncQueued = false;
+async function pushCheatsToServer() {
+  if (!gameId) return;
+  const cheats = emuCheatList();
+  state.cheats = cheats;
+  state.cheatsInitialized = true;
+  if (cheatSyncInFlight) {
+    cheatSyncQueued = true;
+    return;
+  }
+  cheatSyncInFlight = true;
+  try {
+    await fetchJSON(`/api/games/${gameId}/cheats`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cheats }),
+    });
+  } catch {}
+  cheatSyncInFlight = false;
+  if (cheatSyncQueued) {
+    cheatSyncQueued = false;
+    pushCheatsToServer();
+  }
+}
+function queueCheatSync() {
+  clearTimeout(cheatSyncTimer);
+  cheatSyncTimer = setTimeout(pushCheatsToServer, 400);
+}
+/**
+ * EJS 在 startGame 里会先 loadSettings()，把 localStorage 中上次勾选的金手指
+ * 直接应用到核心；如果代码有问题，会在页面脚本拿到控制权之前卡死主线程。
+ * 启动前把持久化的 checked 全部清掉，金手指一律由用户本次手动开启。
+ */
+function disablePersistedCheats() {
+  const emu = window.EJS_emulator;
+  if (!emu) return;
+  try {
+    if (Array.isArray(emu.cheats)) {
+      emu.cheats.forEach((c) => { c.checked = false; });
+    }
+    if (typeof emu.getLocalStorageKey === "function") {
+      const key = emu.getLocalStorageKey();
+      if (key) {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+          const obj = JSON.parse(raw);
+          if (obj && Array.isArray(obj.cheats)) {
+            obj.cheats.forEach((c) => { c.checked = false; });
+            localStorage.setItem(key, JSON.stringify(obj));
+          }
+        }
+      }
+    }
+  } catch (e) {}
+}
+
+function applyServerCheats() {
+  const emu = window.EJS_emulator;
+  if (!emu || !Array.isArray(emu.cheats)) return;
+  const local = emuCheatList();
+  const migrateLocal = !state.cheatsInitialized && local.length > 0;
+  const list = migrateLocal ? local : state.cheats;
+  try {
+    window.RT_DIAG.log("cheat_apply", { phase: "start", count: list.length });
+  } catch (e) {}
+  emu.cheats = list.map((c) => {
+    const n = normalizeCheat(c);
+    // 不在启动时自动启用金手指：部分核心/代码会在首帧前改内存甚至卡死主线程，
+    // 而且必须先让用户手动勾选，才能保证「启用前备份」拿到干净状态。
+    // 勾选状态仍会在手动启用后同步回服务器。
+    return { desc: n.desc, code: n.code, checked: false };
+  }).filter((c) => c.desc && c.code);
+  try {
+    emu.updateCheatUI();
+  } catch {}
+  try {
+    window.RT_DIAG.log("cheat_apply", { phase: "done", result: "ok", count: emu.cheats.length });
+  } catch (e) {}
+  // 首次连接（或迁移了本地旧记录）写一次：即使列表为空也建立
+  // initialized 标记，避免另一台设备再把旧 localStorage 合并回来。
+  if (migrateLocal || !state.cheatsInitialized) {
+    state.cheats = emuCheatList();
+    queueCheatSync();
+  }
+}
+function installCheatSync() {
+  const emu = window.EJS_emulator;
+  if (!emu || emu.__rtCheatSyncInstalled) return;
+  emu.__rtCheatSyncInstalled = true;
+  const original = emu.saveSettings;
+  if (typeof original === "function") {
+    emu.saveSettings = function () {
+      const rv = original.apply(this, arguments);
+      queueCheatSync();
+      return rv;
+    };
+  }
+}
+
 window.EJS_onGameStart = function () {
   state.emulatorReady = true;
+  try {
+    window.RT_DIAG.log("boot", { phase: "on_game_start", result: "enter" });
+  } catch (e) {}
+  try {
+    applyServerCheats();
+    installCheatSync();
+  } catch {}
   recordRecentGame();
   // 启动 10 秒后再预取：先让首帧、存档恢复和音频稳定下来，避免后台下载
   // 抢 2Mbps 带宽。排除当前游戏（它已经在本地/正在读），失败完全静默。
@@ -2598,6 +2972,17 @@ window.EJS_onGameStart = function () {
   applyPadLayout();
   setTimeout(fitCanvas, 300);   // aspect 这时才稳定
   setTimeout(fitCanvas, 1000);
+  try {
+    window.RT_DIAG.log("boot", { phase: "on_game_start", result: "done" });
+  } catch (e) {}
+  // 主线程心跳：如果白屏卡死，日志会停在最后一个成功触发的定时器上。
+  [300, 1000, 3000, 6000].forEach((ms) => {
+    setTimeout(() => {
+      try {
+        window.RT_DIAG.log("boot", { phase: "heartbeat_" + ms });
+      } catch (e) {}
+    }, ms);
+  });
 };
 
 // ---------------------------------------------------------------- 自动存档
@@ -2651,6 +3036,16 @@ async function boot() {
   state.game = detail.game;
   state.system = detail.system;
   state.saves = detail.saves;
+
+  // 金手指是可选能力：接口失败/旧服务端时退化为本地 EJS 菜单，不阻断启动。
+  try {
+    const cheatData = await fetchJSON(`/api/games/${gameId}/cheats`);
+    state.cheats = Array.isArray(cheatData.cheats) ? cheatData.cheats : [];
+    state.cheatsInitialized = cheatData.initialized === true;
+  } catch {
+    state.cheats = [];
+    state.cheatsInitialized = false;
+  }
 
   // ROM 缓存的版本键由服务端实时 stat 得出；旧服务端没有该字段时强制关闭，
   // 否则 EJS 会把所有游戏共用 "rom" 这个缓存键，可能串档。
@@ -2827,7 +3222,18 @@ async function boot() {
     : emuGameUrl;
   // 4.3 loader 会给相对 EJS_pathtodata 补 "../"；页面又注入了 <base>，
   // 非根网关前缀下会解析到应用根之外。传绝对 URL，让 loader 原样使用。
-  window.EJS_pathtodata = new URL("emulatorjs/", document.baseURI).href;
+  //
+  // 路径里带构建号（服务端会映射回 emulatorjs/）：loader.js / emulator.min.js
+  // 以及它们动态 import 的 src/* 都不带查询参数，一旦旧版本用长缓存存过，
+  // 仅靠 no-cache 响应头无法让 WebView 重新请求（iOS WKWebView 尤其明显，
+  // 会混用新版 play.js + 旧版 4.2.3 运行时）。换路径才能强制换新缓存键。
+  const ejsBasePath = RT_BUILD ? `emulatorjs/v${RT_BUILD}/` : "emulatorjs/";
+  window.EJS_pathtodata = new URL(ejsBasePath, document.baseURI).href;
+  // 金手指码库：官方「添加作弊 → 从数据库导入」会读 <cheatPath><system>.json。
+  // 同一核心会被多个系统复用（genesis_plus_gx 在 4.3 里会被判定为 segaMS），
+  // 所以用 RetroToys 自己的系统目录隔离，目录内放 EJS 实际会请求的文件名。
+  const cheatSystem = (state.system && state.system.key) || (state.game && state.game.system) || "misc";
+  window.EJS_cheatPath = new URL(`cheats/${encodeURIComponent(cheatSystem)}/`, document.baseURI).href;
   // 4.3 本地化文件名规范化为 zh.json，不再使用 zh-CN.json。
   window.EJS_language = "zh";
   // 不用 EJS 自己的 startOnLoad：它在页面加载时就启动，既拿不到用户手势，
@@ -2914,7 +3320,7 @@ async function boot() {
   watchEjsStage();
 
   const script = document.createElement("script");
-  script.src = "emulatorjs/loader.js";
+  script.src = `${ejsBasePath}loader.js`;
   script.onerror = () => showStageMsg("模拟器运行库加载失败，请检查应用文件是否完整。");
   document.body.appendChild(script);
 }
@@ -2968,4 +3374,7 @@ $("#load-state").addEventListener("click", () => {
 });
 $("#recovery-restore")?.addEventListener("click", restoreEmergencyBackup);
 
+// 只挂 document 级捕获监听，立即可装，不依赖 EJS 的 ready/start 事件时序。
+installCheatGuard();
+watchCheatGamePicker();
 boot().catch((e) => showStageMsg("加载失败：" + e.message));

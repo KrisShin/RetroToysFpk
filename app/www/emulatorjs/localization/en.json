@@ -337,5 +337,18 @@
     "visible": "visible",
     "hidden": "hidden",
     "Autofire": "Autofire",
-    "Autofire Interval": "Autofire Interval"
+    "Autofire Interval": "Autofire Interval",
+    "Import from Database": "Import from Database",
+    "Game": "Game",
+    "Cheat": "Cheat",
+    "Select a Cheat": "Select a Cheat",
+    "Select a Game": "Select a Game",
+    "Manual Entry - Code": "Manual Entry - Code",
+    "Manual Entry - Description": "Manual Entry - Description",
+    "Long Press Autofire": "Long Press Autofire",
+    "Default Autofire": "Default Autofire",
+    "Off": "Off",
+    "Menubar Mouse Trigger": "Menubar Mouse Trigger",
+    "Downward Movement": "Downward Movement",
+    "Movement Anywhere": "Movement Anywhere"
 }

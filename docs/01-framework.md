@@ -70,7 +70,7 @@
 | 维度 | 结论 |
 |---|---|
 | 模拟器位置 | 浏览器端运行，NAS 只负责文件与存档 |
-| 包体积 | 约 33 MB（25 个 plain wasm 核心 ≈29.4 MB + 前端 + 后端；开发目录同样只保留 plain，约 32 MB） |
+| 包体积 | 约 34 MB（25 个 4.3.0-pre plain wasm 核心 ≈30 MB + 前端 + 后端 + 码库；开发目录同样只保留 plain，约 31 MB） |
 | 架构 | `platform=all`，Node 与 wasm 均与 CPU 架构无关 |
 | 依赖 | `install_dep_apps=nodejs_v24` |
 | 权限 | `run-as=package`，非 root |
@@ -212,7 +212,7 @@ ${TRIM_PKGVAR}/
 | # | 风险 | 应对 |
 |---|---|---|
 | R1 | 飞牛 App WebView 的 WebGL2 性能 / 兼容性 | 精简包只带 plain WebGL2 变体，且强制 `webgl2Enabled=enabled`；目标设备必须支持 WebGL2。不可用时不会回退 legacy，需在实机确认 |
-| R2 | 包体积约 33 MB | 已裁剪到 25 个 plain 核心（≈29.4 MB）；商店描述注明首次安装体积 |
+| R2 | 包体积约 34 MB | 已裁剪到 25 个 4.3.0-pre plain 核心（≈30 MB）+ 约 13 MB 金手指码库；商店描述注明首次安装体积 |
 | R3 | 审核对模拟器品类态度 | 明确不含 ROM/BIOS、不提供下载、仅运行环境 |
 | R4 | EmulatorJS 升级导致存档不兼容 | 升级前做迁移测试；存档按扩展名与核心隔离 |
 | R5 | 大目录扫描耗时 | 扫描结果内存缓存 + 手动/启动刷新 |
@@ -239,4 +239,4 @@ ${TRIM_PKGVAR}/
 - 开放 API：<https://developer.fnnas.com/api/>
 - EmulatorJS：<https://github.com/EmulatorJS/EmulatorJS>（GPLv3，v4.3.0-pre 验证批）
 - 参考实现：`chickenbox/EmulatorFpk`（依赖公网 CDN，本项目改为全离线）
-- 本机实测：25 个 plain 核心开发目录约 32 MB（此前带四变体约 121 MB），打包后核心 ≈29.4 MB；fnOS 1.2.1202；Node v24.22.3
+- 本机实测：25 个 4.3.0-pre plain 核心开发目录约 31 MB（此前带四变体约 121 MB），打包后核心 ≈30 MB；fnOS 1.2.1202；Node v24.22.3

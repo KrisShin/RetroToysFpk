@@ -1,0 +1,216 @@
+{
+  "source": "https://github.com/libretro/libretro-database",
+  "license": "CC-BY-SA-4.0",
+  "generatedAt": "2026-12-09T13:34:26.504Z",
+  "commit": "493bd57d76085920649f3e2e07fb14c766fc638b",
+  "systems": {
+    "nes": {
+      "chtFiles": 2376,
+      "games": 1523,
+      "cheats": 40965,
+      "files": [
+        "nes/nes.json"
+      ],
+      "bytes": 2367697
+    },
+    "snes": {
+      "chtFiles": 2779,
+      "games": 1222,
+      "cheats": 60575,
+      "files": [
+        "snes/snes.json"
+      ],
+      "bytes": 3488077
+    },
+    "gb": {
+      "chtFiles": 2456,
+      "games": 1282,
+      "cheats": 23486,
+      "files": [
+        "gb/gb.json"
+      ],
+      "bytes": 1244407
+    },
+    "gbc": {
+      "chtFiles": 2456,
+      "games": 1282,
+      "cheats": 23486,
+      "files": [
+        "gbc/gb.json"
+      ],
+      "bytes": 1244407
+    },
+    "gba": {
+      "chtFiles": 516,
+      "games": 509,
+      "cheats": 7851,
+      "files": [
+        "gba/gba.json"
+      ],
+      "bytes": 509097
+    },
+    "segaMD": {
+      "chtFiles": 2095,
+      "games": 1085,
+      "cheats": 36493,
+      "files": [
+        "segaMD/segaMS.json"
+      ],
+      "bytes": 2282087
+    },
+    "sega32x": {
+      "chtFiles": 29,
+      "games": 25,
+      "cheats": 604,
+      "files": [
+        "sega32x/segaMS.json"
+      ],
+      "bytes": 39086
+    },
+    "segaMS": {
+      "chtFiles": 724,
+      "games": 385,
+      "cheats": 3662,
+      "files": [
+        "segaMS/segaMS.json"
+      ],
+      "bytes": 207590
+    },
+    "segaGG": {
+      "chtFiles": 818,
+      "games": 406,
+      "cheats": 6254,
+      "files": [
+        "segaGG/segaMS.json"
+      ],
+      "bytes": 359200
+    },
+    "segaCD": {
+      "chtFiles": 14,
+      "games": 12,
+      "cheats": 158,
+      "files": [
+        "segaCD/segaMS.json"
+      ],
+      "bytes": 8539
+    },
+    "arcade": {
+      "chtFiles": 72,
+      "games": 0,
+      "cheats": 0,
+      "files": [],
+      "bytes": 0,
+      "skipped": "cht uses address/value fields, not string codes"
+    },
+    "atari2600": {
+      "chtFiles": 22,
+      "games": 2,
+      "cheats": 3,
+      "files": [
+        "atari2600/atari2600.json"
+      ],
+      "bytes": 153
+    },
+    "atari7800": {
+      "chtFiles": 41,
+      "games": 0,
+      "cheats": 0,
+      "files": [],
+      "bytes": 0,
+      "skipped": "cht uses address/value fields, not string codes"
+    },
+    "atari5200": {
+      "chtFiles": 107,
+      "games": 0,
+      "cheats": 0,
+      "files": [],
+      "bytes": 0,
+      "skipped": "cht uses address/value fields, not string codes"
+    },
+    "pce": {
+      "chtFiles": 460,
+      "games": 370,
+      "cheats": 1384,
+      "files": [
+        "pce/pce.json"
+      ],
+      "bytes": 78253
+    },
+    "ngp": {
+      "chtFiles": 34,
+      "games": 34,
+      "cheats": 148,
+      "files": [
+        "ngp/ngp.json"
+      ],
+      "bytes": 8532
+    },
+    "ws": {
+      "chtFiles": 15,
+      "games": 15,
+      "cheats": 32,
+      "files": [
+        "ws/ws.json"
+      ],
+      "bytes": 2328
+    },
+    "lynx": {
+      "chtFiles": 14,
+      "games": 0,
+      "cheats": 0,
+      "files": [],
+      "bytes": 0,
+      "skipped": "cht uses address/value fields, not string codes"
+    },
+    "vb": {
+      "chtFiles": 10,
+      "games": 10,
+      "cheats": 23,
+      "files": [
+        "vb/vb.json"
+      ],
+      "bytes": 1602
+    },
+    "coleco": {
+      "chtFiles": 89,
+      "games": 0,
+      "cheats": 0,
+      "files": [],
+      "bytes": 0,
+      "skipped": "cht uses address/value fields, not string codes"
+    },
+    "amiga": {
+      "chtFiles": 0,
+      "games": 0,
+      "cheats": 0,
+      "files": [],
+      "bytes": 0,
+      "skipped": "cht uses address/value fields, not string codes"
+    },
+    "c64": {
+      "chtFiles": 0,
+      "games": 0,
+      "cheats": 0,
+      "files": [],
+      "bytes": 0,
+      "skipped": "cht uses address/value fields, not string codes"
+    },
+    "cpc": {
+      "chtFiles": 17,
+      "games": 0,
+      "cheats": 0,
+      "files": [],
+      "bytes": 0,
+      "skipped": "cht uses address/value fields, not string codes"
+    },
+    "zx": {
+      "chtFiles": 3683,
+      "games": 3612,
+      "cheats": 23184,
+      "files": [
+        "zx/fuse.json"
+      ],
+      "bytes": 1673865
+    }
+  }
+}
