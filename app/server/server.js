@@ -1345,6 +1345,108 @@ route("PUT", "/api/games/:id/cheats", async (req, res, params) => {
   sendJSON(res, 200, { ok: true, initialized: true, cheats });
 });
 
+// ---------------------------------------------------------------- EJS 游戏设置
+//
+// EmulatorJS 把音量、控制设置、画面/核心选项存在 localStorage。手机通过飞牛
+// 内置浏览器访问时，反代端口变化会导致 origin 变化、localStorage 全部丢失。
+// 这里按「账号 + 游戏」把 EJS 的 coreSpecific 设置同步到 NAS 存档目录，
+// localStorage 只作为本机缓存。
+
+const EJS_SETTINGS_MAX = 256 * 1024;
+
+/** 只接受 JSON 安全值，限制深度/键数/字符串长度，顺便挡掉原型污染键。 */
+function sanitizeJsonTree(input, depth) {
+  if (depth > 6) return undefined;
+  if (input === null) return null;
+  const type = typeof input;
+  if (type === "string") return input.slice(0, 500);
+  if (type === "number") return Number.isFinite(input) ? input : undefined;
+  if (type === "boolean") return input;
+  if (Array.isArray(input)) {
+    const out = [];
+    for (const item of input.slice(0, 200)) {
+      const value = sanitizeJsonTree(item, depth + 1);
+      if (value !== undefined) out.push(value);
+    }
+    return out;
+  }
+  if (type === "object") {
+    const out = {};
+    let count = 0;
+    for (const [key, raw] of Object.entries(input)) {
+      if (count++ >= 200) break;
+      if (!key || key.length > 100) continue;
+      if (key === "__proto__" || key === "prototype" || key === "constructor") continue;
+      const value = sanitizeJsonTree(raw, depth + 1);
+      if (value !== undefined) out[key] = value;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function sanitizeEjsSettings(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const out = {};
+  if (input.controlSettings && typeof input.controlSettings === "object" && !Array.isArray(input.controlSettings)) {
+    out.controlSettings = sanitizeJsonTree(input.controlSettings, 0) || {};
+  }
+  if (input.settings && typeof input.settings === "object" && !Array.isArray(input.settings)) {
+    out.settings = sanitizeJsonTree(input.settings, 0) || {};
+  }
+  if (typeof input.volume === "number" && Number.isFinite(input.volume)) {
+    out.volume = clampNum(input.volume, 0, 1, 0.5);
+  }
+  if (typeof input.muted === "boolean") out.muted = input.muted;
+  if (typeof input.cheatGame === "string") out.cheatGame = input.cheatGame.slice(0, 200);
+  const json = JSON.stringify(out);
+  if (Buffer.byteLength(json) > EJS_SETTINGS_MAX) return null;
+  return out;
+}
+
+function ejsSettingsFileOf(user, gameId) {
+  return path.join(saveDirOf(user, gameId), "ejs-settings.json");
+}
+
+async function readEjsSettings(user, gameId) {
+  try {
+    const data = JSON.parse(await fsp.readFile(ejsSettingsFileOf(user, gameId), "utf8"));
+    return sanitizeEjsSettings(data);
+  } catch {
+    return null;
+  }
+}
+
+async function writeEjsSettings(user, gameId, settings) {
+  const dir = await ensureDir(saveDirOf(user, gameId));
+  const file = ejsSettingsFileOf(user, gameId);
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  await fsp.writeFile(tmp, JSON.stringify(settings, null, 2));
+  await fsp.rename(tmp, file);
+}
+
+route("GET", "/api/games/:id/ejs-settings", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  sendJSON(res, 200, { settings: await readEjsSettings(currentUser(req), game.id) });
+});
+
+route("PUT", "/api/games/:id/ejs-settings", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const user = currentUser(req);
+  let body;
+  try {
+    body = await readJSONBody(req, EJS_SETTINGS_MAX + 16 * 1024);
+  } catch {
+    return sendError(res, 400, "invalid settings payload");
+  }
+  const settings = sanitizeEjsSettings(body && body.settings);
+  if (!settings) return sendError(res, 400, "invalid settings payload");
+  await writeEjsSettings(user, game.id, settings);
+  sendJSON(res, 200, { ok: true, settings });
+});
+
 // --- 收藏
 route("GET", "/api/favorites", async (req, res) => {
   const user = currentUser(req);
@@ -1427,7 +1529,10 @@ const CANVAS_SCALE_MIN = 0.5;
 const CANVAS_SCALE_MAX = 1;
 
 function prefsDefaults() {
-  return { recentGames: [], recentGamesRemoved: [], padLayout: {}, canvasAdjust: {} };
+  return {
+    recentGames: [], recentGamesRemoved: [], padLayout: {}, canvasAdjust: {},
+    romPrefetch: true, romPrefetchWifiOnly: false,
+  };
 }
 
 function clampNum(v, min, max, fallback) {
@@ -1477,6 +1582,9 @@ function sanitizePrefs(input, base) {
     }
     next.recentGamesRemoved = removed;
   }
+
+  if (typeof input.romPrefetch === "boolean") next.romPrefetch = input.romPrefetch;
+  if (typeof input.romPrefetchWifiOnly === "boolean") next.romPrefetchWifiOnly = input.romPrefetchWifiOnly;
 
   for (const field of ["padLayout", "canvasAdjust"]) {
     const src = input[field];

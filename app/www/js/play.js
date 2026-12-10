@@ -44,6 +44,8 @@ const state = {
   // EJS 的 saveSettings() 触发回写。
   cheats: [],
   cheatsInitialized: false,
+  // EJS 的 coreSpecific 设置（音量/控制/画面选项）从 NAS 读回，localStorage 仅缓存
+  ejsServerSettings: null,
   core: "",
   autoSaveTimer: null,
   emulatorReady: false,
@@ -2576,6 +2578,102 @@ function installRuntimeDiagnostics() {
     window.RT_DIAG.log("ejs_fatal", { phase: brief(phase), detail: d, gameId });
   }
 
+  /** 把 NAS 上的 EJS 设置合并进 localStorage，EJS startGame 的 loadSettings 会读取。 */
+  function applyServerEjsSettings() {
+    const emu = window.EJS_emulator;
+    if (!emu) return;
+    const server = state.ejsServerSettings;
+    try {
+      if (typeof emu.getLocalStorageKey === "function") {
+        const key = emu.getLocalStorageKey();
+        if (key) {
+          let local = {};
+          try { local = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch {}
+          // loadSettings 要求 cheats 是数组，否则会直接 return，连音量都不加载。
+          const merged = {
+            controlSettings: Object.assign({}, local.controlSettings || {}, (server && server.controlSettings) || {}),
+            settings: Object.assign({}, local.settings || {}, (server && server.settings) || {}),
+            cheats: Array.isArray(local.cheats) ? local.cheats : [],
+          };
+          localStorage.setItem(key, JSON.stringify(merged));
+        }
+      }
+      if (server) {
+        if (typeof server.volume === "number") emu.volume = server.volume;
+        if (typeof server.muted === "boolean") emu.muted = server.muted;
+        localStorage.setItem(
+          "ejs-settings",
+          JSON.stringify({ volume: emu.volume, muted: emu.muted })
+        );
+        if (server.cheatGame) {
+          try { localStorage.setItem("rt-cheat-game:" + gameId, String(server.cheatGame)); } catch (e) {}
+        }
+      }
+    } catch (e) {}
+    emu.__rtServerSettingsApplied = true;
+  }
+
+  let ejsSettingsTimer = 0;
+
+  function ejsSettingsSnapshot() {
+    const emu = window.EJS_emulator;
+    if (!emu) return null;
+    const settings = {
+      controlSettings: emu.controls,
+      settings: emu.settings,
+      volume: emu.volume,
+      muted: emu.muted,
+    };
+    try {
+      const cheatGame = localStorage.getItem("rt-cheat-game:" + gameId);
+      if (cheatGame) settings.cheatGame = cheatGame;
+    } catch (e) {}
+    return settings;
+  }
+
+  function flushEjsSettings(keepalive) {
+    const emu = window.EJS_emulator;
+    if (!emu || !emu.__rtServerSettingsApplied) return;
+    const settings = ejsSettingsSnapshot();
+    if (!settings) return;
+    try {
+      fetch(api(`/api/games/${gameId}/ejs-settings`), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        keepalive: !!keepalive,
+        body: JSON.stringify({ settings }),
+      }).catch(() => {});
+    } catch (e) {}
+  }
+
+  function queueEjsSettingsUpload() {
+    const emu = window.EJS_emulator;
+    if (!emu || !emu.__rtServerSettingsApplied) return;
+    clearTimeout(ejsSettingsTimer);
+    ejsSettingsTimer = setTimeout(() => flushEjsSettings(false), 800);
+  }
+
+  function readEjsSettings() {
+    if (window.EJS_emulator && window.EJS_emulator.__rtServerSettingsApplied) {
+      queueEjsSettingsUpload();
+    }
+  }
+  window.__rtReadEjsSettings = readEjsSettings;
+  window.__rtFlushEjsSettings = flushEjsSettings;
+
+  function installEjsSettingsSync() {
+    const emu = window.EJS_emulator;
+    if (!emu || emu.__rtEjsSettingsSync || typeof emu.saveSettings !== "function") return;
+    emu.__rtEjsSettingsSync = true;
+    const prev = emu.saveSettings;
+    emu.saveSettings = function () {
+      const rv = prev.apply(this, arguments);
+      queueEjsSettingsUpload();
+      return rv;
+    };
+  }
+
   // EJS 在 loader.js 里检查 typeof window.EJS_ready === "function"。
   const prevReady = window.EJS_ready;
   window.EJS_ready = function () {
@@ -2587,6 +2685,8 @@ function installRuntimeDiagnostics() {
     });
     try { installCheatGuard(); } catch (e) {}
     try { installAudioVolumeProbe(); } catch (e) {}
+    try { applyServerEjsSettings(); } catch (e) {}
+    try { installEjsSettingsSync(); } catch (e) {}
     try { disablePersistedCheats(); } catch (e) {}
     if (typeof prevReady === "function") return prevReady.apply(this, arguments);
   };
@@ -2595,6 +2695,7 @@ function installRuntimeDiagnostics() {
     window.RT_DIAG.log("ejs_start", { gameId });
     try { installCheatGuard(); } catch (e) {}
     try { installAudioVolumeProbe(); } catch (e) {}
+    try { installEjsSettingsSync(); } catch (e) {}
     if (typeof prevStart === "function") return prevStart.apply(this, arguments);
   };
 
@@ -3202,6 +3303,18 @@ async function boot() {
     state.cheatsInitialized = false;
   }
 
+  // EJS 的音量/控制/画面设置同步在 NAS；localStorage 会随反代端口/origin 变化丢失。
+  // 本地启动优先用 NAS 数据，网络慢时最多等 2 秒，不阻塞进入游戏太久。
+  try {
+    const data = await Promise.race([
+      fetchJSON(`/api/games/${gameId}/ejs-settings`),
+      new Promise((resolve) => setTimeout(() => resolve(null), 2000)),
+    ]);
+    if (data && data.settings && typeof data.settings === "object") {
+      state.ejsServerSettings = data.settings;
+    }
+  } catch (e) {}
+
   // ROM 缓存的版本键由服务端实时 stat 得出；旧服务端没有该字段时强制关闭，
   // 否则 EJS 会把所有游戏共用 "rom" 这个缓存键，可能串档。
   const romVersion = state.game.romVersion || "";
@@ -3482,6 +3595,9 @@ async function boot() {
 
 window.addEventListener("beforeunload", () => {
   stopAutoSave();
+});
+window.addEventListener("pagehide", () => {
+  try { window.__rtFlushEjsSettings && window.__rtFlushEjsSettings(true); } catch (e) {}
 });
 
 $("#back").addEventListener("click", () => history.back());

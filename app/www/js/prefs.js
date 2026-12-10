@@ -80,7 +80,10 @@ window.RT_PREFS = (function () {
   }
 
   function defaults() {
-    return { recentGames: [], recentGamesRemoved: [], padLayout: {}, canvasAdjust: {} };
+    return {
+      recentGames: [], recentGamesRemoved: [], padLayout: {}, canvasAdjust: {},
+      romPrefetch: true, romPrefetchWifiOnly: false,
+    };
   }
 
   function normalize(raw) {
@@ -89,6 +92,8 @@ window.RT_PREFS = (function () {
     if (Array.isArray(raw.recentGamesRemoved)) p.recentGamesRemoved = normalizeRemovedList(raw.recentGamesRemoved);
     if (isObj(raw.padLayout)) p.padLayout = raw.padLayout;
     if (isObj(raw.canvasAdjust)) p.canvasAdjust = raw.canvasAdjust;
+    if (typeof raw.romPrefetch === "boolean") p.romPrefetch = raw.romPrefetch;
+    if (typeof raw.romPrefetchWifiOnly === "boolean") p.romPrefetchWifiOnly = raw.romPrefetchWifiOnly;
     return p;
   }
 
@@ -102,6 +107,8 @@ window.RT_PREFS = (function () {
     try {
       const keys = [];
       for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+      if (localStorage.getItem("retrotoys.romPrefetch") === "off") p.romPrefetch = false;
+      if (localStorage.getItem("retrotoys.romPrefetchWifiOnly") === "on") p.romPrefetchWifiOnly = true;
       for (const key of keys) {
         if (!key) continue;
         if (key.startsWith(LEGACY_PAD)) {
@@ -142,7 +149,9 @@ window.RT_PREFS = (function () {
     return (
       (p.recentGames && p.recentGames.length > 0) ||
       Object.keys(p.padLayout || {}).length > 0 ||
-      Object.keys(p.canvasAdjust || {}).length > 0
+      Object.keys(p.canvasAdjust || {}).length > 0 ||
+      p.romPrefetch === false ||
+      p.romPrefetchWifiOnly === true
     );
   }
 
@@ -248,8 +257,11 @@ window.RT_PREFS = (function () {
         writeCache();
       } else {
         // 用户已经等不及网络改了偏好：只补齐本地还空着的字段。
-        for (const key of ["recentGames", "recentGamesRemoved", "padLayout", "canvasAdjust"]) {
-          const localEmpty = Array.isArray(prefs[key]) ? !prefs[key].length : !Object.keys(prefs[key] || {}).length;
+        for (const key of ["recentGames", "recentGamesRemoved", "padLayout", "canvasAdjust", "romPrefetch", "romPrefetchWifiOnly"]) {
+          let localEmpty;
+          if (key === "romPrefetch") localEmpty = prefs.romPrefetch !== false;
+          else if (key === "romPrefetchWifiOnly") localEmpty = prefs.romPrefetchWifiOnly !== true;
+          else localEmpty = Array.isArray(prefs[key]) ? !prefs[key].length : !Object.keys(prefs[key] || {}).length;
           if (localEmpty && hasData(server)) prefs[key] = server[key];
         }
       }

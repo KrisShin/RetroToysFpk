@@ -495,17 +495,37 @@ function bindPrefetch() {
   }
   box.hidden = false;
   syncAdvancedVisibility();
-  let kill = "on";
-  let wifiOnly = "off";
-  try {
-    if (localStorage.getItem("retrotoys.romPrefetch") === "off") kill = "off";
-    if (localStorage.getItem("retrotoys.romPrefetchWifiOnly") === "on") wifiOnly = "on";
-  } catch {}
-  toggle.checked = kill !== "off";
-  wifi.checked = wifiOnly === "on";
+  function readPrefetch() {
+    let kill = "on";
+    let wifiOnly = "off";
+    try {
+      if (window.RT_PREFS) {
+        if (RT_PREFS.get("romPrefetch") === false) kill = "off";
+        if (RT_PREFS.get("romPrefetchWifiOnly") === true) wifiOnly = "on";
+      } else {
+        if (localStorage.getItem("retrotoys.romPrefetch") === "off") kill = "off";
+        if (localStorage.getItem("retrotoys.romPrefetchWifiOnly") === "on") wifiOnly = "on";
+      }
+    } catch {}
+    return { kill, wifiOnly };
+  }
+  const initial = readPrefetch();
+  toggle.checked = initial.kill !== "off";
+  wifi.checked = initial.wifiOnly === "on";
   wifi.disabled = !toggle.checked;
+  if (window.RT_PREFS) {
+    RT_PREFS.ready.then(() => {
+      const current = readPrefetch();
+      toggle.checked = current.kill !== "off";
+      wifi.checked = current.wifiOnly === "on";
+      wifi.disabled = !toggle.checked;
+    }).catch(() => {});
+  }
   toggle.addEventListener("change", () => {
-    try { localStorage.setItem("retrotoys.romPrefetch", toggle.checked ? "on" : "off"); } catch {}
+    try {
+      localStorage.setItem("retrotoys.romPrefetch", toggle.checked ? "on" : "off");
+      if (window.RT_PREFS) RT_PREFS.set("romPrefetch", toggle.checked);
+    } catch {}
     wifi.disabled = !toggle.checked;
     if (!toggle.checked) {
       // 关闭后立即中断在途预取，避免首页继续占用带宽。
@@ -517,7 +537,10 @@ function bindPrefetch() {
     toast(toggle.checked ? "已开启后台预取" : "已关闭后台预取");
   });
   wifi.addEventListener("change", () => {
-    try { localStorage.setItem("retrotoys.romPrefetchWifiOnly", wifi.checked ? "on" : "off"); } catch {}
+    try {
+      localStorage.setItem("retrotoys.romPrefetchWifiOnly", wifi.checked ? "on" : "off");
+      if (window.RT_PREFS) RT_PREFS.set("romPrefetchWifiOnly", wifi.checked);
+    } catch {}
     toast(wifi.checked ? "仅在 Wi-Fi 下预取" : "不再限制网络类型");
   });
 }

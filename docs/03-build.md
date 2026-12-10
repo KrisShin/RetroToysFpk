@@ -135,6 +135,16 @@ node tools/build-cheats.mjs /tmp/libretro-db app/www/cheats
 - **启动时不自动启用金手指**：服务器和 localStorage 里的 `checked` 会在开始游戏前清空，避免坏代码在主循环启动阶段改内存或卡死。金手指一律由用户本次手动勾选，勾选前自动创建备份。
 - `updateCheatUI()` 只对已勾选条目调用核心 `set_cheat`；未勾选条目不再把代码字符串传给核心（多行 GameShark 代码在部分核心上会让主线程卡死）。
 
+### 2.7 用户设置同步（NAS 为准）
+
+localStorage 只作本机缓存。以下长期设置按「账号 + 游戏」或「账号」同步到 NAS 存档共享目录：
+
+- EJS 音量/静音、控制设置、画面/核心选项：`saves/<uid>/<gameId>/ejs-settings.json`，接口 `GET/PUT /api/games/:id/ejs-settings`；
+- 最近游玩、收藏、手柄布局、画面微调、后台预取开关：`saves/<uid>/config/prefs.json`（`js/prefs.js` + `/api/prefs`）；
+- 收藏：`saves/<uid>/config/favorites.json`。
+
+这样手机通过飞牛内置浏览器/反代访问、端口或 origin 变化导致 localStorage 丢失时，重新进入游戏仍会从 NAS 拉回设置。游戏库筛选等临时 UI 状态仍留在 localStorage。
+
 ---
 
 ## 3. 打包
