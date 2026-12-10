@@ -2346,14 +2346,14 @@ class EmulatorJS {
             const skipLocalAudio = this.isNetplay && this.netplay && this.netplay.setVolume(volume);
 
             if (!skipLocalAudio) {
-                // 4.3 使用 rwebaudio 驱动，最终输出走 currentCtx.gain；
-                // 只改 sources 在部分核心上听不到变化。主 gain 和 source gain 都设置。
+                // 4.3 的 OpenAL 输出链路是 source -> currentCtx.gain -> destination。
+                // 有主 gain 时只设置主 gain（再设 source 会变成 volume²）；
+                // 老核心没有主 gain 时才回退到逐 source 设置。
                 const alCtx = this.Module && this.Module.AL && this.Module.AL.currentCtx;
                 if (alCtx) {
                     if (alCtx.gain && alCtx.gain.gain) {
                         alCtx.gain.gain.value = volume;
-                    }
-                    if (alCtx.sources) {
+                    } else if (alCtx.sources) {
                         const sources = Array.isArray(alCtx.sources)
                             ? alCtx.sources
                             : Object.values(alCtx.sources);

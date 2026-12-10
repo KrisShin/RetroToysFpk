@@ -1677,6 +1677,38 @@ window.EJS_onLoadSave = async function () {
  * 因此播放页不再自动启动（EJS_startOnLoaded = false），由用户点击「开始游戏」
  * 产生手势后再启动；下面再做一个兜底，处理「已点击但音频仍被挂起」的 WebView。
  */
+/**
+ * OpenAL 的 currentCtx 是在核心真正创建音频上下文后才出现的。启动时如果
+ * 已经静音/调过音量，EJS 的 setVolume 可能因为 currentCtx 还是 null 而丢失。
+ * 这里做一次轻量同步：上下文出现后把主 gain 拉回 emu.volume（静音为 0）。
+ */
+function installAudioVolumeSync() {
+  if (installAudioVolumeSync.timer) return;
+  installAudioVolumeSync.timer = setInterval(() => {
+    const emu = window.EJS_emulator;
+    if (!emu || emu.isNetplay) return;
+    const al = emu.Module && emu.Module.AL;
+    const ctx = al && al.currentCtx;
+    if (!ctx) return;
+    const want = emu.muted ? 0 : emu.volume;
+    if (!Number.isFinite(want)) return;
+    try {
+      if (ctx.gain && ctx.gain.gain) {
+        if (Math.abs(ctx.gain.gain.value - want) > 0.001) ctx.gain.gain.value = want;
+        return;
+      }
+      if (ctx.sources) {
+        const sources = Array.isArray(ctx.sources) ? ctx.sources : Object.values(ctx.sources);
+        for (const src of sources) {
+          if (src && src.gain && src.gain.gain && Math.abs(src.gain.gain.value - want) > 0.001) {
+            src.gain.gain.value = want;
+          }
+        }
+      }
+    } catch (e) {}
+  }, 500);
+}
+
 function getAudioCtx() {
   try {
     return window.EJS_emulator?.Module?.AL?.currentCtx?.audioCtx || null;
@@ -3429,4 +3461,5 @@ $("#recovery-restore")?.addEventListener("click", restoreEmergencyBackup);
 // 只挂 document 级捕获监听，立即可装，不依赖 EJS 的 ready/start 事件时序。
 installCheatGuard();
 watchCheatGamePicker();
+installAudioVolumeSync();
 boot().catch((e) => showStageMsg("加载失败：" + e.message));

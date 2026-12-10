@@ -95,10 +95,11 @@ const patches = [
         1,
     ],
 
-    // 音量：4.3 的 rwebaudio 最终输出走 currentCtx.gain，只改 sources 可能无效。
+    // 音量：4.3 的 OpenAL 输出链路是 source -> currentCtx.gain -> destination。
+    // 有主 gain 时只改主 gain；同时改 source 会变成 volume²（声音过小）。
     [
         '!(this.isNetplay&&this.netplay&&this.netplay.setVolume(e))&&this.Module.AL&&this.Module.AL.currentCtx&&this.Module.AL.currentCtx.sources&&this.Module.AL.currentCtx.sources.forEach(t=>{t.gain.gain.value=e})',
-        '!(this.isNetplay&&this.netplay&&this.netplay.setVolume(e))&&((c)=>{if(!c)return;c.gain&&c.gain.gain&&(c.gain.gain.value=e);if(c.sources){const s=Array.isArray(c.sources)?c.sources:Object.values(c.sources);s.forEach(t=>{try{t&&t.gain&&t.gain.gain&&(t.gain.gain.value=e)}catch(t){}})}})(this.Module&&this.Module.AL&&this.Module.AL.currentCtx)',
+        '!(this.isNetplay&&this.netplay&&this.netplay.setVolume(e))&&((c)=>{if(!c)return;if(c.gain&&c.gain.gain)return void(c.gain.gain.value=e);if(c.sources){const s=Array.isArray(c.sources)?c.sources:Object.values(c.sources);s.forEach(t=>{try{t&&t.gain&&t.gain.gain&&(t.gain.gain.value=e)}catch(t){}})}})(this.Module&&this.Module.AL&&this.Module.AL.currentCtx)',
         1,
     ],
 
