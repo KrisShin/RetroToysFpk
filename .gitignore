@@ -69,3 +69,6 @@ _*.html
 _research_repos/
 .diag-inbox/
 TASK-CLAUDE-*.md
+
+# 本地存档/状态文件（调试或用户数据，不入库）
+*.state
