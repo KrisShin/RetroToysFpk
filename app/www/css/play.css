@@ -100,6 +100,32 @@
 }
 
 /*
+ * 画面外的帧率/倍速角标：由 play.js 按 canvas 的实际位置贴到画面右上角
+ * 外侧（优先上方黑边，其次右侧黑边），全屏时也可见；不覆盖游戏画面。
+ * 同时显示加速/减速状态。数值来自核心帧号增量，默认开启。
+ */
+.rt-fps-badge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 6;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, .58);
+  color: rgba(255, 255, 255, .92);
+  font-size: 11px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .02em;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .6);
+}
+.rt-fps-badge[hidden] { display: none; }
+.rt-fps-badge.is-low { color: #ffb86b; }
+.rt-fps-badge.is-fast { color: #7fd7ff; }
+
+/*
  * canvas 的像素缓冲会跟随它的 CSS 尺寸，所以这里不能让它铺满宿主，
  * 否则核心会在缓冲内部按原始宽高比做 letterbox，白白浪费大量黑边。
  * 真正的显示尺寸由 play.js 的 fitCanvas() 按核心宽高比算好后写成内联 px，

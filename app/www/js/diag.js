@@ -37,6 +37,8 @@
     "system",
     // 音量/静音诊断（AL 上下文数量、主 gain、我们的 master gain、AudioContext 状态）
     "volume", "contexts", "gain", "masters", "master", "audioState",
+    // 设置同步 / 性能采样（只记结果、键数量与帧号，不含设置内容）
+    "hasSettings", "attempt", "fps", "frames", "paused", "hidden", "dt",
   ];
   var FIELD_SET = {};
   for (var i = 0; i < FIELD_KEYS.length; i++) FIELD_SET[FIELD_KEYS[i]] = true;

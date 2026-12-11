@@ -1431,7 +1431,7 @@ route("GET", "/api/games/:id/ejs-settings", async (req, res, params) => {
   sendJSON(res, 200, { settings: await readEjsSettings(currentUser(req), game.id) });
 });
 
-route("PUT", "/api/games/:id/ejs-settings", async (req, res, params) => {
+async function saveEjsSettings(req, res, params) {
   const game = getGame(params.id);
   if (!game) return sendError(res, 404, "game not found");
   const user = currentUser(req);
@@ -1445,7 +1445,11 @@ route("PUT", "/api/games/:id/ejs-settings", async (req, res, params) => {
   if (!settings) return sendError(res, 400, "invalid settings payload");
   await writeEjsSettings(user, game.id, settings);
   sendJSON(res, 200, { ok: true, settings });
-});
+}
+
+// PUT 供正常回写；POST 供 navigator.sendBeacon（切后台/退出页面时更可靠）。
+route("PUT", "/api/games/:id/ejs-settings", saveEjsSettings);
+route("POST", "/api/games/:id/ejs-settings", saveEjsSettings);
 
 // --- 收藏
 route("GET", "/api/favorites", async (req, res) => {

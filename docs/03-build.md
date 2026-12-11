@@ -1,6 +1,6 @@
 # RetroToys · 构建与本地调试
 
-> 适用版本：1.1.7（EmulatorJS 4.3.0-pre）
+> 适用版本：1.1.8（EmulatorJS 4.3.0-pre）
 > 最后更新：2026-12-10
 > 相关脚本：[`tools/build-www.sh`](../tools/build-www.sh)、[`tools/package.sh`](../tools/package.sh)
 

@@ -161,6 +161,12 @@ window.RT_PREFS = (function () {
   let timer = null;
   let uploading = false;
   let dirty = false;
+  /*
+   * 只上传本地真正改过的字段。服务端 POST 会用 base 补齐缺失字段，
+   * 因此网络失败/新 origin 时上传默认快照不会把 NAS 上的 padLayout、
+   * canvasAdjust 清空——这是「设置丢失」的另一个来源。
+   */
+  const changed = new Set();
   let resolveReady;
   const ready = new Promise((r) => (resolveReady = r));
 
@@ -174,16 +180,33 @@ window.RT_PREFS = (function () {
     return total;
   }
 
+  function changedSnapshotKeys() {
+    return Array.from(changed);
+  }
+
+  function changedPrefsBody() {
+    const subset = {};
+    for (const key of changed) subset[key] = prefs[key];
+    return JSON.stringify({ prefs: subset });
+  }
+
   async function upload() {
     if (uploading) {
       dirty = true;
+      return;
+    }
+    if (!changed.size) {
+      dirty = false;
+      clearTimeout(timer);
+      timer = null;
       return;
     }
     uploading = true;
     clearTimeout(timer);
     timer = null;
     dirty = false;
-    const snapshot = JSON.stringify({ prefs });
+    const sentKeys = changedSnapshotKeys();
+    const snapshot = changedPrefsBody();
     try {
       const res = await fetch(API + "/api/prefs", {
         method: "POST",
@@ -192,6 +215,7 @@ window.RT_PREFS = (function () {
         body: snapshot,
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
+      for (const key of sentKeys) changed.delete(key);
       // 诊断只记录合并前后的本地总游玩次数，便于确认 max 合并是否符合预期。
       try {
         const data = await res.json();
@@ -220,16 +244,35 @@ window.RT_PREFS = (function () {
   }
 
   function flush() {
+    if (!changed.size) {
+      dirty = false;
+      clearTimeout(timer);
+      timer = null;
+      return;
+    }
     if (!dirty && !timer) return;
     clearTimeout(timer);
     timer = null;
+    // 切后台/退出页面时 sendBeacon 比 keepalive fetch 可靠（iOS WKWebView）。
+    const sentKeys = changedSnapshotKeys();
+    const body = changedPrefsBody();
+    try {
+      if (navigator.sendBeacon) {
+        const blob = new Blob([body], { type: "application/json" });
+        if (navigator.sendBeacon(API + "/api/prefs", blob)) {
+          for (const key of sentKeys) changed.delete(key);
+          dirty = false;
+          return;
+        }
+      }
+    } catch {}
     try {
       fetch(API + "/api/prefs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
         keepalive: true,
-        body: JSON.stringify({ prefs }),
+        body,
       });
     } catch {}
   }
@@ -253,7 +296,10 @@ window.RT_PREFS = (function () {
     if (server) {
       if (!mutated) {
         // 服务端有数据时以它为准；服务端为空而本地有旧数据时保留本地。
-        if (hasData(server) || !hasData(prefs)) prefs = server;
+        if (hasData(server) || !hasData(prefs)) {
+          prefs = server;
+          changed.clear();
+        }
         writeCache();
       } else {
         // 用户已经等不及网络改了偏好：只补齐本地还空着的字段。
@@ -265,7 +311,16 @@ window.RT_PREFS = (function () {
           if (localEmpty && hasData(server)) prefs[key] = server[key];
         }
       }
-      if (!hasData(server) && hasData(prefs)) schedule(0);
+      if (!hasData(server) && hasData(prefs)) {
+        // 首次迁移：只把本地确实有值的字段推到 NAS。
+        if (prefs.recentGames.length) changed.add("recentGames");
+        if (prefs.recentGamesRemoved.length) changed.add("recentGamesRemoved");
+        if (Object.keys(prefs.padLayout).length) changed.add("padLayout");
+        if (Object.keys(prefs.canvasAdjust).length) changed.add("canvasAdjust");
+        if (prefs.romPrefetch === false) changed.add("romPrefetch");
+        if (prefs.romPrefetchWifiOnly === true) changed.add("romPrefetchWifiOnly");
+        schedule(0);
+      }
     }
 
     resolveReady(prefs);
@@ -282,6 +337,7 @@ window.RT_PREFS = (function () {
     set(key, value) {
       prefs[key] = value;
       mutated = true;
+      changed.add(key);
       writeCache();
       schedule();
     },
