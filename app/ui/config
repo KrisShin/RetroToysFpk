@@ -7,7 +7,7 @@
       "protocol": "",
       "gatewayPrefix": "/app/com-kris-retrotoys",
       "gatewaySocket": "app.sock",
-      "url": "/app/com-kris-retrotoys/?v=1.1.8-8",
+      "url": "/app/com-kris-retrotoys/?v=1.1.9-7",
       "allUsers": true,
       "feature": {
         "app": {
@@ -15,7 +15,7 @@
           "navigationBarTextStyle": "white",
           "navigationBarBackgroundColor": "0d1017",
           "backgroundColor": "0d1017",
-          "pageOrientation": "auto",
+          "pageOrientation": "portrait",
           "desktopMode": "auto",
           "hideCopyLink": false
         }

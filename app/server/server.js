@@ -1399,6 +1399,10 @@ function sanitizeEjsSettings(input) {
   }
   if (typeof input.muted === "boolean") out.muted = input.muted;
   if (typeof input.cheatGame === "string") out.cheatGame = input.cheatGame.slice(0, 200);
+  // 横竖屏偏好跟随「账号 + 游戏」设置同步到 NAS（left/right/portrait）
+  if (typeof input.orientation === "string" && /^(portrait|left|right)$/.test(input.orientation)) {
+    out.orientation = input.orientation;
+  }
   const json = JSON.stringify(out);
   if (Buffer.byteLength(json) > EJS_SETTINGS_MAX) return null;
   return out;
@@ -1443,6 +1447,12 @@ async function saveEjsSettings(req, res, params) {
   }
   const settings = sanitizeEjsSettings(body && body.settings);
   if (!settings) return sendError(res, 400, "invalid settings payload");
+  // 旧版客户端（1.1.8）不带 orientation：保留 NAS 上已有的横竖屏偏好，
+  // 避免另一台设备用旧版上传设置时把它清掉。
+  if (!settings.orientation) {
+    const prev = await readEjsSettings(user, game.id);
+    if (prev && prev.orientation) settings.orientation = prev.orientation;
+  }
   await writeEjsSettings(user, game.id, settings);
   sendJSON(res, 200, { ok: true, settings });
 }

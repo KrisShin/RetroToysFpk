@@ -486,6 +486,17 @@
   top: calc(5px + var(--safe-top)) !important;
   right: calc(5px + var(--safe-right)) !important;
 }
+/* 横屏时菜单按钮避开屏幕圆角/刘海，稍微向内收 */
+@media (max-width: 900px) and (orientation: landscape) {
+  .play-body .ejs_virtualGamepad_open {
+    top: 5px !important;
+    right: 5px !important;
+  }
+}
+body.rt-land .ejs_virtualGamepad_open {
+  top: 5px !important;
+  right: 5px !important;
+}
 
 .pad-editor {
   position: absolute;
@@ -678,4 +689,176 @@
 }
 .rt-fs-exit span {
   white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- 临时方向检测面板 */
+.orient-test {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, .78);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.orient-card {
+  box-sizing: border-box;
+  width: min(680px, 96vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid #2e3949;
+  border-radius: 14px;
+  background: #131a24;
+  color: #e8edf7;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.orient-card h2 { margin: 0 0 8px; font-size: 17px; font-weight: 700; }
+.orient-tip { margin: 0 0 10px; color: #9aa6b8; font-size: 12px; }
+.orient-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 12px; }
+.orient-actions button {
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid #2e3949;
+  border-radius: 8px;
+  background: #0f1621;
+  color: #e8edf7;
+  font-size: 12px;
+}
+.orient-report {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid #222c3a;
+  border-radius: 10px;
+  background: #0a0f16;
+  color: #cfe0ff;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* ---------------------------------------------------------------- 页面内横屏（原生锁竖屏） */
+/*
+ * WebView 已被 app/ui/config 的 pageOrientation=portrait 锁在竖屏。
+ * 物理横屏时，把 .play-shell 重排成 760×402 的横屏布局，再整体旋转
+ * 90° 填满竖屏 viewport：
+ *  - rt-land-left（刘海在左）：header 横屏布局里放左侧，rotate(90deg)；
+ *  - rt-land-right（刘海在右）：header 放右侧，rotate(-90deg)。
+ * 这样物理上 header 始终在刘海/状态栏那一侧，游戏占其余区域。
+ */
+body.rt-land {
+  overflow: hidden;
+}
+body.rt-land .play-shell {
+  position: fixed;
+  width: 100vh;
+  height: 100vw;
+  grid-template-columns: 55px minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  grid-template-areas: "head stage";
+  transform-origin: top left;
+}
+body.rt-land-left .play-shell {
+  left: 0;
+  top: 100vh;
+  transform: rotate(-90deg);
+}
+body.rt-land-right .play-shell {
+  left: 100vw;
+  top: 0;
+  grid-template-columns: minmax(0, 1fr) 55px;
+  grid-template-areas: "stage head";
+  transform: rotate(90deg);
+}
+
+body.rt-land .play-head {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 4px;
+  width: 55px;
+  height: 100%;
+  padding: 10px 3px 4px;
+  border-bottom: 0;
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+}
+body.rt-land-left .play-head {
+  /* header 在外侧（手机底部方向），留 8px 安全区 */
+  padding-left: 8px;
+}
+body.rt-land-right .play-head {
+  padding-right: 8px;
+  border-right: 0;
+  border-left: 1px solid var(--line);
+}
+body.rt-land #back {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 6px;
+}
+body.rt-land #back span { display: none; }
+body.rt-land .play-title {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+body.rt-land .play-title h1 {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body.rt-land .play-title span { display: none; }
+body.rt-land .play-actions {
+  margin-left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+body.rt-land .play-actions select { display: none; }
+body.rt-land .play-actions .btn {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 30px;
+  min-width: 0;
+  padding: 0 2px;
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+body.rt-land .play-stage {
+  grid-area: stage;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.rt-fps-badge.is-land {
+  padding: 2px 4px;
+  font-size: 10px;
+  line-height: 1.25;
+  white-space: pre-line;
+  text-align: center;
+}
+
+/* 横屏返回按钮双击待确认状态，以及第一下点击的视觉反馈 */
+body.rt-land #back.is-armed,
+body.rt-land-right #back.is-armed,
+body.rt-land-left #back.is-armed {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(255, 93, 59, .12);
 }

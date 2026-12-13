@@ -133,6 +133,8 @@ const state = {
    */
   ejsSettingsFetch: "pending",
   ejsSettingsLate: false,
+  // 横竖屏偏好：随 EJS 设置（账号+游戏）同步到 NAS
+  orientation: "portrait",
   // 重新进入前端前存到 sessionStorage 的即时状态，启动后自动恢复
   recoveryState: null,
   core: "",
@@ -513,6 +515,43 @@ function positionFpsBadge() {
   if (!el || !host) return;
   const cv = host.querySelector("canvas");
   if (!cv) return;
+  /*
+   * 页面内横屏时 #game 整体被 CSS 旋转，getBoundingClientRect() 拿到的是
+   * 物理外接框，不能再用来算绝对定位。改用 fitCanvas() 写进 canvas 的
+   * 内联 center/尺寸（横屏坐标系）来贴画面右上角。
+   */
+  if (document.body.classList.contains("rt-land")) {
+    const sw = host.clientWidth;
+    const sh = host.clientHeight;
+    const cx = parseFloat(cv.style.left);
+    const cy = parseFloat(cv.style.top);
+    const cw = parseFloat(cv.style.width);
+    const ch = parseFloat(cv.style.height);
+    if (![cx, cy, cw, ch].every(Number.isFinite)) return;
+    el.hidden = false;
+    const bw = el.offsetWidth;
+    const bh = el.offsetHeight;
+    if (!bw || !bh) return;
+    const right = cx + cw / 2;
+    const topEdge = cy - ch / 2;
+    let left, top;
+    // 横屏两种布局里，画面右侧黑边都对应物理视角的右上角
+    if (sw - right >= bw + 4) {
+      left = right + 4;
+      top = topEdge;
+    } else if (topEdge >= bh + 6) {
+      left = right - bw;
+      top = topEdge - bh - 4;
+    } else {
+      left = right - bw - 4;
+      top = topEdge + 4;
+    }
+    left = Math.min(Math.max(2, left), sw - bw - 2);
+    top = Math.min(Math.max(2, top), sh - bh - 2);
+    el.style.left = Math.round(left) + "px";
+    el.style.top = Math.round(top) + "px";
+    return;
+  }
   const hostRect = host.getBoundingClientRect();
   const cvRect = cv.getBoundingClientRect();
   if (!cvRect.width || !cvRect.height) return;
@@ -582,8 +621,13 @@ function installFpsBadge() {
         const speed = rtSpeedFlags();
         // 虚拟加速键可能不更新 EJS 状态；帧率明显高于 60 也按加速显示
         const fast = speed.fast || smooth > 75;
-        const label = fast ? " · 加速" : speed.slow ? " · 慢放" : "";
-        el.textContent = "FPS " + smooth.toFixed(1) + label;
+        const speedLabel = fast ? "加速" : speed.slow ? "慢放" : "";
+        const land = document.body.classList.contains("rt-land");
+        el.classList.toggle("is-land", land);
+        // 横屏时画面右侧黑边只有约 55px，竖排两行才能不压住游戏画面
+        el.textContent = land
+          ? smooth.toFixed(1) + (speedLabel ? "\n" + speedLabel : "")
+          : "FPS " + smooth.toFixed(1) + (speedLabel ? " · " + speedLabel : "");
         el.classList.toggle("is-low", !fast && smooth < 50);
         el.classList.toggle("is-fast", fast);
         positionFpsBadge();
@@ -3168,6 +3212,9 @@ function installRuntimeDiagnostics() {
     if (emu.__rtServerSettingsApplied) return true;
 
     const server = state.ejsServerSettings;
+    if (server && (server.orientation === "left" || server.orientation === "right" || server.orientation === "portrait")) {
+      state.orientation = server.orientation;
+    }
     // 上一轮因为网络失败/切后台没来得及上传的本地改动：本地优先，
     // 否则这次从 NAS 拉回的旧值会把用户刚改的设置盖掉。
     const dirtyKey = "rt-ejs-dirty:" + gameId;
@@ -3217,6 +3264,7 @@ function installRuntimeDiagnostics() {
     }
 
     emu.__rtServerSettingsApplied = true;
+    try { rtRestoreOrientation(); } catch (e) {}
     return true;
   }
 
@@ -3244,6 +3292,7 @@ function installRuntimeDiagnostics() {
       settings,
       volume: emu.volume,
       muted: emu.muted,
+      orientation: state.orientation,
     };
     try {
       const cheatGame = localStorage.getItem("rt-cheat-game:" + gameId);
@@ -3570,10 +3619,12 @@ function fitCanvas() {
   const insetRight = safeInset("--safe-right");
   // 窗口化时舞台顶栏已经让出状态栏，只有全屏才需要在宿主内部再躲一次刘海
   const insetTop = inFullscreen ? safeInset("--safe-top") : 0;
-  const insetBottom = Math.max(
-    padReserveBottom(host),
-    coarse ? safeInset("--safe-bottom") : 0
-  );
+  // 页面内横屏时手柄会叠在舞台里，按旋转后的 getBoundingClientRect 预留
+  // 底部空间会严重压缩画布；横屏直接铺满舞台，手柄叠加在黑色区域上。
+  const landMode = document.body.classList.contains("rt-land");
+  const insetBottom = landMode
+    ? 0
+    : Math.max(padReserveBottom(host), coarse ? safeInset("--safe-bottom") : 0);
 
   const availW = hostW - insetLeft - insetRight;
   const availH = hostH - insetTop - insetBottom;
@@ -3867,6 +3918,7 @@ window.EJS_onGameStart = function () {
   startAutoSave();
   startPerfSampler();
   installFpsBadge();
+  try { rtRestoreOrientation(); } catch (e) {}
   hideStartHint();
   // gameManager 此时已就绪；核心首帧初始化完成后再灌入 NAS 存档
   // （具体等待见 applyPendingLoad / waitEmulatorRunning）。
@@ -4307,34 +4359,363 @@ window.addEventListener("pagehide", () => {
   try { window.__rtFlushEjsSettings && window.__rtFlushEjsSettings(true); } catch (e) {}
 });
 
-$("#back").addEventListener("click", () => history.back());
-$("#fullscreen").addEventListener("click", () => {
-  // 和 EJS 菜单里的全屏项保持同一个目标（#game），否则两边对「当前是否全屏」
-  // 的判断会错位：EJS 菜单退不出我们的舞台全屏，我们的按钮也接管不了 #game。
-  const target = $("#game") || document.querySelector(".play-stage");
-  if (!target) return;
-  if (!fullscreenElement()) {
-    // 进入全屏前释放输入焦点，避免系统把「输入 + 全屏」组合直接弹提示
-    const active = document.activeElement;
-    if (active && active !== document.body && active.blur) {
-      try { active.blur(); } catch {}
-    }
-    const req = target.requestFullscreen || target.webkitRequestFullscreen;
-    if (!req) {
-      toast("当前浏览器不支持全屏");
+let rtBackTimer = 0;
+function rtLandscapeViewport() {
+  return rtLandActive() || window.innerWidth > window.innerHeight;
+}
+function rtClearBackArm() {
+  clearTimeout(rtBackTimer);
+  rtBackTimer = 0;
+  const btn = document.getElementById("back");
+  if (btn) btn.classList.remove("is-armed");
+}
+$("#back").addEventListener("click", () => {
+  // 横屏下按钮贴近屏幕边缘，改为 3 秒内双击才返回，避免误触
+  if (!rtLandscapeViewport()) {
+    history.back();
+    return;
+  }
+  const btn = document.getElementById("back");
+  if (rtBackTimer) {
+    rtClearBackArm();
+    history.back();
+    return;
+  }
+  if (btn) btn.classList.add("is-armed");
+  if (!rtLandActive()) toast("再点一次返回");
+  rtBackTimer = setTimeout(rtClearBackArm, 3000);
+});
+/*
+ * 临时方向检测面板：验证 fnOS WebView 里能否锁定竖屏、物理旋转后有哪些
+ * 信号可用（screen.orientation / window.orientation / 传感器 / safe-area）。
+ * 检测通过后再把「横屏」按钮接成页面内旋转布局；当前先不改变布局。
+ */
+function openOrientTest() {
+  if (document.getElementById("orient-test")) return;
+  const host = document.getElementById("game") || document.body;
+  const mask = document.createElement("div");
+  mask.id = "orient-test";
+  mask.className = "orient-test";
+  mask.innerHTML = `
+    <div class="orient-card">
+      <h2>横屏 / 竖屏锁定检测</h2>
+      <p class="orient-tip">① 点「锁定竖屏」；② 把手机横过来；③ 看下面数值是否变化；④ 截图或复制报告发我。此版本只做检测，不改布局。</p>
+      <div class="orient-actions">
+        <button type="button" data-act="lock">锁定竖屏</button>
+        <button type="button" data-act="motion">申请方向传感器</button>
+        <button type="button" data-act="copy">复制报告</button>
+        <button type="button" data-act="close">关闭</button>
+      </div>
+      <pre class="orient-report"></pre>
+    </div>`;
+  host.appendChild(mask);
+
+  const pre = mask.querySelector(".orient-report");
+  let lockState = "未尝试";
+  let motion = { permission: "未申请", alpha: null, beta: null, gamma: null };
+  let timer = 0;
+  const emu = window.EJS_emulator;
+  const wasPaused = !!(emu && emu.paused);
+  if (emu && emu.started && !wasPaused) {
+    try { emu.pause(); } catch (e) {}
+  }
+
+  const safe = (name) => {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name);
+    return (v || "0px").trim();
+  };
+  const num = (v) => (typeof v === "number" ? Math.round(v) : v ?? "-");
+  const report = () => {
+    const so = screen.orientation || {};
+    const vv = window.visualViewport || {};
+    return [
+      `screen.orientation: ${so.type || "-"} / angle ${so.angle ?? "-"}`,
+      `window.orientation: ${window.orientation ?? "-"}`,
+      `portrait media: ${matchMedia("(orientation: portrait)").matches} / landscape: ${matchMedia("(orientation: landscape)").matches}`,
+      `inner: ${innerWidth} × ${innerHeight}`,
+      `visualViewport: ${num(vv.width)} × ${num(vv.height)}`,
+      `screen: ${screen.width} × ${screen.height} @${devicePixelRatio}`,
+      `safe-area: top ${safe("--safe-top")} right ${safe("--safe-right")} bottom ${safe("--safe-bottom")} left ${safe("--safe-left")}`,
+      `light: ${matchMedia("(pointer: coarse)").matches ? "coarse" : "fine"}`,
+      `lock: ${lockState}`,
+      `motion: ${motion.permission} / alpha ${num(motion.alpha)} beta ${num(motion.beta)} gamma ${num(motion.gamma)}`,
+      `UA: ${navigator.userAgent.slice(0, 110)}`,
+    ].join("\n");
+  };
+  const update = () => { pre.textContent = report(); };
+
+  const tryLock = async () => {
+    if (!screen.orientation || typeof screen.orientation.lock !== "function") {
+      lockState = "unsupported (SDK 不支持)";
+      update();
       return;
     }
     try {
-      const p = req.call(target, { navigationUI: "hide" });
-      if (p && typeof p.catch === "function") p.catch(() => {});
-    } catch {}
-  } else {
-    const exit = document.exitFullscreen || document.webkitExitFullscreen;
-    if (exit) {
-      try { exit.call(document); } catch {}
+      await screen.orientation.lock("portrait");
+      lockState = "resolved (已锁定竖屏)";
+    } catch (e) {
+      lockState = "rejected: " + ((e && e.message) || e);
     }
+    window.RT_DIAG.log("orient", { phase: "lock", result: lockState.slice(0, 80), gameId });
+    update();
+  };
+
+  const askMotion = async () => {
+    try {
+      if (typeof DeviceOrientationEvent !== "undefined" &&
+          typeof DeviceOrientationEvent.requestPermission === "function") {
+        motion.permission = await DeviceOrientationEvent.requestPermission();
+      } else {
+        motion.permission = "无需权限";
+      }
+    } catch (e) {
+      motion.permission = "error: " + ((e && e.message) || e);
+    }
+    const onMotion = (ev) => {
+      motion.alpha = ev.alpha;
+      motion.beta = ev.beta;
+      motion.gamma = ev.gamma;
+    };
+    window.addEventListener("deviceorientation", onMotion);
+    update();
+  };
+
+  const copy = async () => {
+    const text = report();
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        toast("报告已复制");
+        return;
+      }
+    } catch (e) {}
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand("copy");
+      toast("报告已复制");
+    } catch (e) {
+      toast("复制失败，请直接截图");
+    }
+  };
+
+  const close = () => {
+    clearInterval(timer);
+    try { screen.orientation && screen.orientation.unlock && screen.orientation.unlock(); } catch (e) {}
+    mask.remove();
+    if (emu && emu.started && !wasPaused) {
+      try { emu.play(); } catch (e) {}
+    }
+  };
+
+  mask.addEventListener("click", (e) => {
+    const act = e.target && e.target.getAttribute && e.target.getAttribute("data-act");
+    if (act === "lock") tryLock();
+    else if (act === "motion") askMotion();
+    else if (act === "copy") copy();
+    else if (act === "close") close();
+  });
+  window.addEventListener("resize", update);
+  window.addEventListener("orientationchange", update);
+  update();
+  timer = setInterval(update, 500);
+}
+
+$("#landscape").addEventListener("click", rtToggleLandscape);
+
+/* ---------------------------------------------------------------- 页面内横屏 */
+
+const RT_LAND_LEFT = "rt-land-left";
+const RT_LAND_RIGHT = "rt-land-right";
+let rtLandManual = false;
+let rtLastBeta = 90;
+let rtLastGamma = 0;
+let rtLandTimer = 0;
+
+function rtLandActive() {
+  return document.body.classList.contains("rt-land");
+}
+
+let rtSensorSeen = false;
+
+function rtPersistOrientation() {
+  state.orientation = rtLandActive()
+    ? (document.body.classList.contains("rt-land-right") ? "right" : "left")
+    : "portrait";
+  // 跟随 EJS 设置一起写 NAS（按键/连发/金手指同一套「账号 + 游戏」配置）
+  try { window.__rtReadEjsSettings && window.__rtReadEjsSettings(); } catch (e) {}
+}
+
+/** 进入游戏/恢复存档时：传感器还没上报方向，就按 NAS 上的游戏配置恢复横竖屏。 */
+function rtRestoreOrientation() {
+  if (rtSensorSeen || rtLandActive()) return;
+  if (state.orientation === "left" || state.orientation === "right") {
+    rtApplyLandscape(true, state.orientation);
   }
-});
+}
+
+function rtApplyLandscape(on, side) {
+  const body = document.body;
+  // 浏览器已经被系统转成横屏时不再做页面内旋转，避免二次旋转；
+  // 此时直接使用页面原有的原生横屏布局。
+  if (on && window.innerWidth > window.innerHeight) {
+    body.classList.remove("rt-land", RT_LAND_LEFT, RT_LAND_RIGHT);
+    const btn0 = document.getElementById("landscape");
+    if (btn0) btn0.textContent = "横屏";
+    return;
+  }
+  body.classList.remove("rt-land", RT_LAND_LEFT, RT_LAND_RIGHT);
+  if (on) {
+    body.classList.add("rt-land", side === "right" ? RT_LAND_RIGHT : RT_LAND_LEFT);
+  }
+  const btn = document.getElementById("landscape");
+  if (btn) btn.textContent = on ? "竖屏" : "横屏";
+  rtPersistOrientation();
+  try { window.dispatchEvent(new Event("resize")); } catch (e) {}
+  try { scheduleFitCanvas(80); } catch (e) {}
+  window.RT_DIAG.log("boot", {
+    phase: "landscape", result: on ? (side === "right" ? "right" : "left") : "portrait", gameId,
+  });
+}
+
+function rtSyncLandscapeViewport() {
+  if (window.innerWidth > window.innerHeight && rtLandActive()) {
+    rtApplyLandscape(false);
+  }
+}
+window.addEventListener("resize", rtSyncLandscapeViewport);
+window.addEventListener("orientationchange", rtSyncLandscapeViewport);
+
+function rtToggleLandscape() {
+  rtLandManual = true;
+  if (rtLandActive()) rtApplyLandscape(false);
+  else rtApplyLandscape(true, rtLastGamma > 0 ? "left" : "right");
+}
+
+/**
+ * 物理横屏判定（用户实测）：横屏 alpha 90/270、beta 0、gamma ±90。
+ * gamma < 0 刘海在左，gamma > 0 刘海在右；竖屏时 beta≈90、gamma≈0。
+ */
+function rtOnDeviceOrientation(ev) {
+  if (typeof ev.beta !== "number" || typeof ev.gamma !== "number") return;
+  rtLastBeta = ev.beta;
+  rtLastGamma = ev.gamma;
+  rtSensorSeen = true;
+  if (rtLandManual) return;
+  const isLandscape = Math.abs(ev.beta) < 35 && Math.abs(ev.gamma) > 55;
+  const isPortrait = Math.abs(ev.beta) > 55 || Math.abs(ev.gamma) < 35;
+  if (!isLandscape && !isPortrait) return;
+  clearTimeout(rtLandTimer);
+  rtLandTimer = setTimeout(() => {
+    if (rtLandManual) return;
+    if (isLandscape) rtApplyLandscape(true, ev.gamma < 0 ? "right" : "left");
+    else if (isPortrait) rtApplyLandscape(false);
+  }, 250);
+}
+
+function installLandscapeAuto() {
+  if (window.__rtLandInstalled) return;
+  window.__rtLandInstalled = true;
+  if (typeof DeviceOrientationEvent === "undefined") return;
+  // 飞牛 WebView 实测不需要授权弹窗，直接监听即可；若系统要求手势，
+  // 第一次触摸时再补一次 requestPermission。
+  window.addEventListener("deviceorientation", rtOnDeviceOrientation, true);
+  if (typeof DeviceOrientationEvent.requestPermission === "function") {
+    const ask = () => {
+      try { DeviceOrientationEvent.requestPermission().catch(() => {}); } catch (e) {}
+      window.removeEventListener("pointerdown", ask, true);
+    };
+    window.addEventListener("pointerdown", ask, true);
+  }
+}
+
+/*
+ * 页面旋转 90° 后，EJS 的 dpad 仍用 clientX - rect.left 算方向，
+ * 上下左右会互换。横屏模式下在 capture 阶段接管 dpad，把触摸点逆变换
+ * 回页面坐标系后再模拟输入；竖屏/非横屏仍交给 EJS 原逻辑。
+ */
+let rtDpadPrev = { up: 0, down: 0, left: 0, right: 0 };
+
+function rtDpadClasses(up, down, left, right) {
+  const dpad = document.querySelector("#game .ejs_dpad_main");
+  if (!dpad) return;
+  dpad.classList.toggle("ejs_dpad_up_pressed", !!up);
+  dpad.classList.toggle("ejs_dpad_down_pressed", !!down);
+  dpad.classList.toggle("ejs_dpad_left_pressed", !!left);
+  dpad.classList.toggle("ejs_dpad_right_pressed", !!right);
+}
+
+function rtDpadRelease() {
+  if (!rtDpadPrev.up && !rtDpadPrev.down && !rtDpadPrev.left && !rtDpadPrev.right) return;
+  const gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+  rtDpadPrev = { up: 0, down: 0, left: 0, right: 0 };
+  if (gm) {
+    try {
+      for (const n of [4, 5, 6, 7]) gm.simulateInput(0, n, 0);
+    } catch (e) {}
+  }
+  rtDpadClasses(0, 0, 0, 0);
+}
+
+function rtDpadSet(up, down, left, right) {
+  const gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+  if (!gm) return;
+  if (rtDpadPrev.up !== up) { try { gm.simulateInput(0, 4, up ? 1 : 0); } catch (e) {} }
+  if (rtDpadPrev.down !== down) { try { gm.simulateInput(0, 5, down ? 1 : 0); } catch (e) {} }
+  if (rtDpadPrev.left !== left) { try { gm.simulateInput(0, 6, left ? 1 : 0); } catch (e) {} }
+  if (rtDpadPrev.right !== right) { try { gm.simulateInput(0, 7, right ? 1 : 0); } catch (e) {} }
+  rtDpadPrev = { up, down, left, right };
+  rtDpadClasses(up, down, left, right);
+}
+
+function rtDpadFromTouch(dpad, touch) {
+  const rect = dpad.getBoundingClientRect();
+  const px = touch.clientX - (rect.left + rect.width / 2);
+  const py = touch.clientY - (rect.top + rect.height / 2);
+  let u, v;
+  if (document.body.classList.contains("rt-land-right")) {
+    // 现在 rt-land-right 用 rotate(90deg)：frame(x,y) -> physical(-y, x)
+    u = py;
+    v = -px;
+  } else {
+    // 现在 rt-land-left 用 rotate(-90deg)：frame(x,y) -> physical(y, -x)
+    u = -py;
+    v = px;
+  }
+  rtDpadSet(v < -10, v > 10, u < -10, u > 10);
+}
+
+function rtInstallDpadFix() {
+  const el = document.querySelector("#game .ejs_dpad_main");
+  if (!el || el.__rtDpadFix) return;
+  el.__rtDpadFix = true;
+  const stop = (e) => {
+    if (!rtLandActive()) return false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return true;
+  };
+  el.addEventListener("touchstart", (e) => {
+    if (!stop(e) || !e.touches || !e.touches[0]) return;
+    rtDpadFromTouch(el, e.touches[0]);
+  }, { capture: true, passive: false });
+  el.addEventListener("touchmove", (e) => {
+    if (!stop(e) || !e.touches || !e.touches[0]) return;
+    rtDpadFromTouch(el, e.touches[0]);
+  }, { capture: true, passive: false });
+  el.addEventListener("touchend", (e) => {
+    if (!stop(e)) return;
+    rtDpadRelease();
+  }, { capture: true, passive: false });
+  el.addEventListener("touchcancel", (e) => {
+    if (!stop(e)) return;
+    rtDpadRelease();
+  }, { capture: true, passive: false });
+}
+setInterval(rtInstallDpadFix, 1000);
 
 $("#save-state").addEventListener("click", async () => {
   try {
@@ -4354,6 +4735,7 @@ $("#recovery-restore")?.addEventListener("click", restoreEmergencyBackup);
 // 只挂 document 级捕获监听，立即可装，不依赖 EJS 的 ready/start 事件时序。
 installCheatGuard();
 watchCheatGamePicker();
+installLandscapeAuto();
 installAudioDestinationHook();
 installAudioVolumeSync();
 boot().catch((e) => showStageMsg("加载失败：" + e.message));
