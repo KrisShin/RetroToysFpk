@@ -59,7 +59,8 @@ fbneo fbalpha2012_cps1 fbalpha2012_cps2
 stella2014
 mednafen_pce mednafen_ngp mednafen_wswan
 handy prosystem gearcoleco a5200 beetle_vb
-fuse vice_x64 cap32 crocods puae
+fuse vice_x64 vice_xvic vice_xplus4 vice_x128 cap32 crocods puae
+81
 "
 
 mkdir -p "$DEST/cores" "$DEST/localization" "$DEST/src" "$DEST/compression"
@@ -123,7 +124,7 @@ mkdir -p "$DEST/cores/reports"
 # 只复制 plain WebGL2 变体（<core>-wasm.data）。上游发行包还有
 # -legacy / -thread / -thread-legacy 三种变体，但前端固定
 # webgl2Enabled=enabled、ejs_threads=disabled，且 min.js 已强制拼 plain 文件名，
-# 运行时不会请求其它变体。开发目录与最终 fpk 保持一致（25 个 / 约 29.4 MB），
+# 运行时不会请求其它变体。开发目录与最终 fpk 保持一致（30 个），
 # 避免每次打包再删 90 多 MB，也避免旧工作区残留变体被误认为交付内容。
 for c in $CORES; do
   if [ -f "$EJS_SRC/cores/$c-wasm.data" ]; then

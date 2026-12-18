@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="lynx">
+  <defs>
+    <linearGradient id="g_lynx" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b1608"/>
+      <stop offset="1" stop-color="#7c2d12"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="url(#g_lynx)" stroke="#fb923c" stroke-opacity=".5" stroke-width="1.5"/>
+  <path d="M9 20 Q5 20 5 27 L5 36 Q5 44 13 44 L51 44 Q59 44 59 36 L59 27 Q59 20 55 20 Z" fill="#2f3238" stroke="#6b7280" stroke-width="1.2"/>
+  <path d="M6 30 Q9 28 9 36 L6 36 Z" fill="#111317"/>
+  <path d="M58 30 Q55 28 55 36 L58 36 Z" fill="#111317"/>
+  <rect x="21" y="22.5" width="22" height="17" rx="2.5" fill="#0b1020" stroke="#4b5563" stroke-width="1"/>
+  <rect x="23.5" y="24.5" width="17" height="13" rx="1" fill="#fb923c"/>
+  <path d="M25 26 h6 l-4 10 h-3 Z" fill="#fde68a" opacity=".75"/>
+  <path d="M35 26 h4 l-3 10 h-3 Z" fill="#22d3ee" opacity=".75"/>
+  <rect x="10" y="30" width="8" height="3" rx="1" fill="#111317"/>
+  <rect x="12.5" y="27.5" width="3" height="8" rx="1" fill="#111317"/>
+  <circle cx="47" cy="27.5" r="2.6" fill="#fb923c"/>
+  <circle cx="50" cy="33" r="2.6" fill="#fb923c"/>
+  <path d="M28 41.5 h8" stroke="#6b7280" stroke-width="1.4" stroke-linecap="round"/>
+</svg>

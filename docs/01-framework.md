@@ -27,7 +27,7 @@
 
 ### 1.2 机型矩阵（最终）
 
-首发只做**轻量档**，共 24 种系统、25 个核心：
+首发只做**轻量档**，共 29 种系统、29 个核心：
 
 | 系统 | 核心 | BIOS |
 |---|---|---|
@@ -38,6 +38,7 @@
 | MD / Genesis | genesis_plus_gx、picodrive | 否 |
 | 32X | picodrive | 否 |
 | Master System / Game Gear | smsplus、genesis_plus_gx | 否 |
+| SG-1000 / SC-3000 | genesis_plus_gx | 否 |
 | Mega CD | genesis_plus_gx | 是 |
 | 街机（CPS1 / CPS2 / FBNeo） | fbneo、fbalpha2012_cps1、fbalpha2012_cps2 | 是 |
 | PC Engine | mednafen_pce | 否 |
@@ -48,15 +49,16 @@
 | Virtual Boy | beetle_vb | 否 |
 | ColecoVision | gearcoleco | 是 |
 | Amiga | puae | 是 |
-| Commodore 64 | vice_x64 | 否 |
+| Commodore 64 / VIC-20 / Plus/4 / 128 | vice_x64、vice_xvic、vice_xplus4、vice_x128 | 否 |
 | Amstrad CPC | cap32、crocods | 否 |
 | ZX Spectrum | fuse | 否 |
+| ZX81 | 81 | 否 |
 
 **明确不支持**：PS1、N64、NDS、3DO、Jaguar、Saturn、3DS、GameCube、Wii、PS2、PSP。商店描述必须与实物一致，不写「即将支持」。
 
 ### 1.3 差异化
 
-1. 完全离线：EmulatorJS、核心、中文语言包全部打进 fpk，不依赖 CDN。
+1. 离线优先：EmulatorJS、核心、中文语言包全部打进 fpk，不依赖 CDN；封面可在需要时按 ROM 名称在线刮削（可关闭），不随包分发任何封面。
 2. 原生共享目录：ROM 直接放 `com.kris.retrotoys/roms`，无需在应用内逐目录授权。
 3. 存档跟账号走：网关注入 uid，`saves/{uid}/` 一人一份，NAS 持久化。
 4. 手机可用：离线运行时 + 横竖屏自适应 + 手柄支持。
@@ -70,7 +72,7 @@
 | 维度 | 结论 |
 |---|---|
 | 模拟器位置 | 浏览器端运行，NAS 只负责文件与存档 |
-| 包体积 | 约 34 MB（25 个 4.3.0-pre plain wasm 核心 ≈30 MB + 前端 + 后端 + 码库；开发目录同样只保留 plain，约 31 MB） |
+| 包体积 | 约 39 MB（29 个 4.3.0-pre plain wasm 核心 ≈34 MB + 前端 + 后端 + 码库；开发目录同样只保留 plain） |
 | 架构 | `platform=all`，Node 与 wasm 均与 CPU 架构无关 |
 | 依赖 | `install_dep_apps=nodejs_v24` |
 | 权限 | `run-as=package`，非 root |
@@ -108,7 +110,7 @@
 
 - **零 npm 依赖**：仅使用 `node:http` / `node:fs` / `node:crypto`，无 `node_modules`，降低供应链与审核风险。
 - **完全离线**：`EJS_pathtodata = new URL("emulatorjs/", document.baseURI).href`，不请求 `cdn.emulatorjs.org`；4.3 loader 会给相对路径补 `../`，页面又注入 `<base>`，因此必须传绝对 URL。
-- **只保留 plain 核心**：`tools/build-www.sh` 只复制 `<core>-wasm.data`，开发目录与交付物一致（25 个约 29 MB）；`tools/package.sh` 仍保留 staging 裁剪作为旧工作区/手动放入变体的防御。前端强制 `webgl2Enabled=enabled`、`ejs_threads=disabled`，且 min.js 固定拼 plain 文件名，不会请求不存在的变体。
+- **只保留 plain 核心**：`tools/build-www.sh` 只复制 `<core>-wasm.data`，开发目录与交付物一致（29 个约 34 MB）；`tools/package.sh` 仍保留 staging 裁剪作为旧工作区/手动放入变体的防御。前端强制 `webgl2Enabled=enabled`、`ejs_threads=disabled`，且 min.js 固定拼 plain 文件名，不会请求不存在的变体。
 - **存档接管**：使用 `EJS_onSaveState` / `EJS_onLoadState` / `EJS_onSaveSave` / `EJS_onLoadSave` 四个钩子上传 NAS；4.3 不再传递 `EJS_disableDatabases`，改用 `EJS_cacheConfig.enabled=false` 关闭 EJS 自带缓存（ROM 由 `RT_ROM_CACHE` 管理）。
 - **自动存档**：EmulatorJS 的 `EJS_fixedSaveInterval` 不可靠，前端自建 60 秒定时器调用 `getSaveFile()`。
 - **连发**：4.3 新增 `Autofire` / `Autofire Interval`，通过「控制设置」按按键开启，默认 100ms；键盘、虚拟手柄、物理手柄统一走该状态。
@@ -183,7 +185,7 @@ ${TRIM_PKGVAR}/
 | 路径穿越 | `safeJoin` 规范化并校验根目录；拒绝 `..` 与 NUL |
 | Socket | 不再 `chmod 666`，仅应用运行用户与系统网关可连接 |
 | 输入 | 设置白名单字段 + 类型/范围校验；收藏与游戏 ID 校验 |
-| 网络 | 运行时零外部请求；封面只读本地图片 |
+| 网络 | 模拟器运行零外部请求、无遥测；仅在线封面刮削（用户主动或自动设置开启时）访问 GitHub/jsDelivr/gh-proxy |
 | 进程 | `run-as=package`，无 root、无特权 |
 
 ---
@@ -196,7 +198,7 @@ ${TRIM_PKGVAR}/
 | M1 | 网关 + 静态首页 + NES 跑通 | ✅ |
 | M2 | ROM 扫描、机型识别、搜索排序、收藏 | ✅ |
 | M3 | uid 隔离、管理员校验、设置白名单 | ✅ |
-| M4 | 24 种机型、手柄、全屏、移动端布局 | ✅ |
+| M4 | 29 种机型、手柄、全屏、移动端布局 | ✅ |
 | M5 | 签名、商店截图、描述、审核材料 | 🟡 签名包已构建，描述/审核/隐私文案已备，截图待补 |
 
 ### 二期（不承诺进首发）
@@ -212,7 +214,7 @@ ${TRIM_PKGVAR}/
 | # | 风险 | 应对 |
 |---|---|---|
 | R1 | 飞牛 App WebView 的 WebGL2 性能 / 兼容性 | 精简包只带 plain WebGL2 变体，且强制 `webgl2Enabled=enabled`；目标设备必须支持 WebGL2。不可用时不会回退 legacy，需在实机确认 |
-| R2 | 包体积约 34 MB | 已裁剪到 25 个 4.3.0-pre plain 核心（≈30 MB）+ 约 13 MB 金手指码库；商店描述注明首次安装体积 |
+| R2 | 包体积约 39 MB | 已裁剪到 29 个 4.3.0-pre plain 核心（≈34 MB）+ 约 13 MB 金手指码库；商店描述注明首次安装体积 |
 | R3 | 审核对模拟器品类态度 | 明确不含 ROM/BIOS、不提供下载、仅运行环境 |
 | R4 | EmulatorJS 升级导致存档不兼容 | 升级前做迁移测试；存档按扩展名与核心隔离 |
 | R5 | 大目录扫描耗时 | 扫描结果内存缓存 + 手动/启动刷新 |
@@ -239,4 +241,4 @@ ${TRIM_PKGVAR}/
 - 开放 API：<https://developer.fnnas.com/api/>
 - EmulatorJS：<https://github.com/EmulatorJS/EmulatorJS>（GPLv3，v4.3.0-pre 验证批）
 - 参考实现：`chickenbox/EmulatorFpk`（依赖公网 CDN，本项目改为全离线）
-- 本机实测：25 个 4.3.0-pre plain 核心开发目录约 31 MB（此前带四变体约 121 MB），打包后核心 ≈30 MB；fnOS 1.2.1202；Node v24.22.3
+- 本机实测：29 个 4.3.0-pre plain 核心开发目录约 36 MB；fnOS 1.2.1202；Node v24.22.3

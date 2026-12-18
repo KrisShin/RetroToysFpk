@@ -15,11 +15,25 @@
 
 | 项 | 状态 |
 |---|---|
-| 功能开发 | ✅ 1.1.9 功能完成（24 种机型、游戏库、存档、BIOS、金手指账号同步 + 离线码库 + 中文描述/游戏名标记，移动端顶栏/图标/页面内横屏优化） |
-| 本地打包 | ✅ `fnpack build --nosign` 通过 |
+| 功能开发 | ✅ 1.1.10 功能完成（29 种机型、游戏库、存档、BIOS、金手指账号同步 + 离线码库 + 中文描述/游戏名标记，移动端横屏优化，在线封面刮削与传输/并发优化） |
+| 本地打包 | ✅ `fnpack build --nosign` 通过（29 机型 ≈39 MB） |
 | 本地安装验证 | ✅ 生命周期脚本 / 网关 Socket / 用户身份校验已模拟验证 |
 | 开发者证书与签名 | ✅ 证书已导入，`tools/package.sh` 默认构建签名包 |
 | 商店文案与审核说明 | 🟡 已起草（[docs/02-store-listing.md](docs/02-store-listing.md)），截图待补 |
+
+### 1.1.10 亮点
+
+- **新增 5 种轻量机型**：SG-1000 / SC-3000、ZX81、Commodore VIC-20、Commodore Plus/4、Commodore 128（沿用 `genesis_plus_gx` 与四个新 `vice`/`81` 核心，整包增加约 4 MB）。
+- **在线封面刮削**：游戏库新增「刮封面」按钮，自动/手动从 libretro-thumbnails 匹配并缓存封面；支持 29 种机型，本地自备封面仍然优先。
+  - **列表缩略图**：游戏库卡片请求 `/api/boxart/:id?thumb=1`，服务端首次按需用 `vips` / ImageMagick 生成 360px WebP 缓存到 `.retrotoys/boxart/.thumbs/`（平均 270KB 原图降到约 15~30KB）；图像工具不可用时自动回退原图。列表仍使用浏览器懒加载，只请求可视区域附近的封面，避免中继下一次性下载几十 MB。
+  - **多语言/多版本匹配**：GBA 读卡带编号（`gba-serials.json`）；GB/GBC/SNES/MD/32X 读 ROM 内部标题；所有有 libretro RDB 的机型支持 CRC32 反查官方标题（`app/server/title-db/`）；文件名自动去除全角/半角括号标签、汉化/中文版/日版/欧版等后缀、`v1.1`/`Rev 1` 等版本号，`&`/`_` 统一归一化；内置中文别名表与系列别名（`game-aliases-zh.json`）。
+  - 在线刮削可在「高级设置」关闭。
+- **传输优化**：静态 JS/CSS/金手指 JSON 与 API JSON 支持 gzip；带构建指纹的静态资源与 EmulatorJS 运行时改为长期缓存；ROM gzip 缓存访问时刷新 mtime，避免 30 天误删。
+- **ROM 压缩等级**：实测 33 MB GBA 与多个 NES/GB ROM，gzip L6 与 L9 体积差约 0.3% 但快约 3 倍，默认等级从 9 调整为 6。
+- **并发安全与缓存**：收藏/设置/偏好/金手指等用户配置写入按文件串行化，避免多标签页/多设备同时保存互相覆盖；用户配置读取增加 5 秒短缓存；扫描与存档列表读取并发化。
+- **机型 Logo 与简写**：29 种机型统一使用短名（FC / SFC / GB / GBC / GBA / MD / 32X / SMS / GG / MCD / SG / 街机 / 2600 / 7800 / 5200 / PCE / NGP / WS / Lynx / VB / Coleco / Amiga / C64 / VIC / P4 / C128 / CPC / ZX / ZX81），配套 29 个按游戏机外观特征绘制的独立 SVG 徽标，用于游戏库侧栏、卡片角标、无封面占位与播放页标题；完整机型名保留在悬停提示中。
+- **播放页拆分**：`play.js` 拆为 `play-core/background/touch/saves/cheats/audio/pad/diagnostics/view/cheatsync.js` 与入口 `play.js`，按顺序加载、共享全局作用域，未改动原有逻辑。
+- **自动化测试**：新增 `tests/server.test.mjs`（`npm test`），覆盖静态/API/ROM 压缩缓存、播放页模块加载、并发写锁、设置校验、在线封面刮削（mock 上游）等。
 
 ### 1.1.9 亮点
 
@@ -45,7 +59,7 @@
 - **缓存修复**：EmulatorJS 运行时改用带构建号的路径，彻底绕过浏览器/WebView 的旧 4.2.3 缓存。
 - **稳定性**：启动时不再自动应用金手指；修复开始游戏白屏/卡死、音量/静音无效、mGBA 核心缺失、压缩 worker 卡 100% 等问题。
 
-## 支持机型（24 种，仅轻量档）
+## 支持机型（29 种，仅轻量档）
 
 | 平台 | 核心 |
 |---|---|
@@ -59,7 +73,7 @@
 | Neo Geo Pocket / WonderSwan | mednafen_ngp、mednafen_wswan |
 | Atari 2600 / 7800 / 5200 / Lynx | stella2014、prosystem、a5200、handy |
 | Virtual Boy / ColecoVision | beetle_vb、gearcoleco |
-| Amiga / C64 / CPC / ZX Spectrum | puae、vice_x64、cap32、crocods、fuse |
+| Amiga / C64 / VIC-20 / Plus/4 / C128 / CPC / ZX Spectrum / ZX81 | puae、vice_x64、vice_xvic、vice_xplus4、vice_x128、cap32、crocods、fuse、81 |
 
 **不支持**：PS1、N64、NDS、3DS、GameCube、Wii、PS2、PSP 等中重量级机型。这些平台要么超出浏览器端稳定模拟范围，要么对客户端性能要求过高，本版本不声明支持。
 
@@ -85,7 +99,7 @@ BIOS 由管理员在应用内上传到 `${TRIM_PKGVAR}/bios/<system>/`，按必�
 ## 构建
 
 > **`app/www/emulatorjs/` 的源码与汉化文件已入库**，但 wasm 核心二进制
-> （`cores/*.data`，仅 plain 变体 25 个约 30 MB，必须使用 **4.3.0-pre** 构建，含 `EmulatorJSGetState`）不入库。`git clone` 后仍需执行第 1 步补齐核心，
+> （`cores/*.data`，仅 plain 变体 29 个约 34 MB，必须使用 **4.3.0-pre** 构建，含 `EmulatorJSGetState`）不入库。`git clone` 后仍需执行第 1 步补齐核心，
 > 否则打包出的应用没有模拟器内核。也可用环境变量指定：
 > `EJS_SRC=/path/to/emulatorjs/data tools/build-www.sh`。完整说明见
 > [docs/03-build.md](docs/03-build.md)。
@@ -123,22 +137,34 @@ powershell -ExecutionPolicy Bypass -File tools\start-dev.ps1
 
 `tools/package.sh` 只会把 `manifest`、`ICON*.PNG`、`app/`、`cmd/`、`config/`、`wizard/` 复制到临时目录后打包，避免 `devdata/` 中的测试 ROM、`ref/`、`.tools/` 等本地内容进入 fpk。
 
+### 测试
+
+```bash
+npm test
+# 等价于：node --test tests/server.test.mjs
+```
+
+测试在临时目录启动后端与 mock 封面上游，不会改动 `devdata/`，也不需要联网。
+
 ## 目录结构
 
 ```text
 manifest                 应用元数据（网关模式、依赖 nodejs_v24）
 ICON.PNG / ICON_256.PNG  应用图标
 app/
-  server/                Node 后端（server.js、systems.js）
+  server/                Node 后端（server.js、systems.js、boxart.js 在线封面刮削、rominfo.js ROM头/CRC、title-db/ RDB 标题表、gba-serials.json、game-aliases-zh.json）
   ui/config              桌面入口（统一网关 iframe）
   ui/images/             入口图标
   www/                   前端
   www/emulatorjs/        离线 EmulatorJS 运行时（源码入库；wasm 核心由 build-www.sh 生成）
   www/cheats/            离线金手指码库（CC-BY-SA 4.0，中文描述）
   www/js/cheat-game-zh.js 码库游戏名中文别名/多语言标记
+  www/js/play-*.js       播放页拆分模块（core/background/touch/saves/cheats/audio/pad/diagnostics/view/cheatsync）
+  www/icons/systems/     29 种机型 SVG 徽标（<system key>.svg，纳入 BUILD_ID 指纹）
 cmd/main                 start / stop / status 生命周期脚本
 config/privilege         run-as=package
 config/resource          com.kris.retrotoys/roms、com.kris.retrotoys/saves 共享目录
+tests/                    Node 内置 test runner 集成测试（`npm test`）
 devdata/                 本地测试数据（已忽略，不随包分发）
 docs/                    方案与实施文档
 tools/build-www.sh       组装离线运行时
@@ -155,7 +181,8 @@ tools/translate-cheats.mjs 对已生成码库批量汉化
 - **配置持久化**：收藏、最近游玩、手柄布局、画面微调、后台预取开关按用户保存在共享目录 `com.kris.retrotoys/saves/.retrotoys/config/{uid}/`；EJS 的音量/静音、控制设置、画面/核心选项按账号+游戏保存在 `saves/{uid}/{gameId}/ejs-settings.json`。localStorage 只作本机缓存，手机反代端口变化导致缓存丢失后仍会从 NAS 恢复。飞牛升级或重装 fpk 不会丢失；旧版本写在 `${TRIM_PKGVAR}/config/` 的数据会在首次读取时自动迁移。
 - **管理操作**：BIOS 上传仅管理员可用（403 拒绝普通用户）。
 - **路径安全**：ROM、存档、BIOS 的读取均经过路径规范化与根目录校验，拒绝目录穿越。
-- **离线**：封面只读取 ROM 同目录或 `boxart/` 下的本地图片；运行时不请求外部网络，无遥测。
+- **离线优先**：模拟器运行时、核心、中文语言包与金手指码库完全离线内置，无遥测。封面查找优先读 ROM 同目录 / `boxart/` / `media/boxart/` 的本地图片；缺失时可在界面点击「刮封面」或开启自动刮削，按 ROM 名称从 libretro-thumbnails 匹配下载并缓存到共享目录 `.retrotoys/boxart/`（默认每 12 小时自动最多补 120 个缺失封面，可在高级设置关闭）。
+- **封面刮削网络来源与配置**：列表通过 GitHub Git Tree API 获取（缓存 7 天），图片优先 jsDelivr CDN，失败时回退到 gh-proxy 镜像的 GitHub raw。可用环境变量覆盖：`RETRO_BOXART_TREE_API`、`RETRO_BOXART_CDN_BASE`、`RETRO_BOXART_CDN_FALLBACKS`（逗号分隔，支持 `{repo}` / `{path}`，设为空可禁用回退）、`RETRO_BOXART_GITHUB_TOKEN`（提高 API 限额）、`RETRO_BOXART_DISABLED=1`（完全关闭刮削）。请求只包含公开游戏/文件路径，不发送账号或 ROM 内容。
 - **输入校验**：用户设置按白名单字段写入，数值与枚举均做范围校验。
 
 ## 许可

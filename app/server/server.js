@@ -19,7 +19,10 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const zlib = require("node:zlib");
 const { pipeline } = require("node:stream/promises");
+const { promisify } = require("node:util");
 const { detectSystem, listSystems, getSystem, allExtensions } = require("./systems");
+const { createBoxartService } = require("./boxart");
+const { readRomInfo: readRomInfoFromFile, crc32File } = require("./rominfo");
 
 const PORT = Number(process.env.PORT || 0);
 const SOCKET_PATH = process.env.SOCKET_PATH || "";
@@ -66,7 +69,9 @@ const APP_VERSION = process.env.TRIM_APPVER || "dev";
 const ROM_GZIP_ENABLED = process.env.RETROTOYS_ROM_GZIP !== "0";
 const ROM_GZIP_MIN_SIZE = 64 * 1024;              // 小于 64KB 不压缩
 const ROM_GZIP_MAX_SIZE = 64 * 1024 * 1024;       // 与前端单文件缓存上限一致
-const ROM_GZIP_LEVEL = 9;
+// 实测（33MB GBA / 512KB NES / 384KB NES / 256KB NES / 64KB GB）：
+// L6 比 L9 平均只大约 0.3%，压缩耗时约为 L9 的 1/3；L1 虽快但体积多 3%~5%。
+const ROM_GZIP_LEVEL = 6;
 // 压缩产物放共享目录（SAVE_DIR）：飞牛重装/升级 fpk 会清空 TRIM_PKGVAR（DATA_DIR），
 // 共享目录不会，避免下次重新下载时整库重压。RETROTOYS_ROM_GZIP_DIR 保留覆盖能力。
 const ROM_GZIP_CACHE_DIR = path.resolve(
@@ -77,6 +82,7 @@ const ROM_GZIP_SKIP_EXT = new Set([
 ]);
 const romGzipJobs = new Map();      // cachePath -> Promise<stat|null>（single-flight）
 const romGzipFailed = new Map();    // cachePath -> 失败时间（30 秒负缓存）
+const ROM_GZIP_TOUCH_INTERVAL = 6 * 3600 * 1000;
 let romGzipChain = Promise.resolve(); // 压缩任务串行，保护 NAS CPU
 
 /**
@@ -95,6 +101,16 @@ function computeBuildId() {
     path.join(WWW_DIR, "js", "rom-cache.js"),
     path.join(WWW_DIR, "js", "app.js"),
     path.join(WWW_DIR, "js", "play.js"),
+    path.join(WWW_DIR, "js", "play-core.js"),
+    path.join(WWW_DIR, "js", "play-background.js"),
+    path.join(WWW_DIR, "js", "play-touch.js"),
+    path.join(WWW_DIR, "js", "play-saves.js"),
+    path.join(WWW_DIR, "js", "play-cheats.js"),
+    path.join(WWW_DIR, "js", "play-audio.js"),
+    path.join(WWW_DIR, "js", "play-pad.js"),
+    path.join(WWW_DIR, "js", "play-diagnostics.js"),
+    path.join(WWW_DIR, "js", "play-view.js"),
+    path.join(WWW_DIR, "js", "play-cheatsync.js"),
     path.join(WWW_DIR, "js", "cheat-game-zh.js"),
     path.join(WWW_DIR, "css", "style.css"),
     path.join(WWW_DIR, "css", "play.css"),
@@ -105,7 +121,25 @@ function computeBuildId() {
     path.join(WWW_DIR, "emulatorjs", "loader.js"),
     path.join(WWW_DIR, "emulatorjs", "emulator.min.js"),
     path.join(WWW_DIR, "emulatorjs", "emulator.min.css"),
+    path.join(__dirname, "boxart.js"),
+    path.join(__dirname, "rominfo.js"),
+    path.join(__dirname, "gba-serials.json"),
+    path.join(__dirname, "game-aliases-zh.json"),
   ];
+  // 各系统 CRC32 -> 官方标题数据库也纳入构建指纹
+  try {
+    const dbDir = path.join(__dirname, "title-db");
+    for (const name of fs.readdirSync(dbDir).filter((n) => n.endsWith(".json.gz")).sort()) {
+      files.push(path.join(dbDir, name));
+    }
+  } catch {}
+  // 机型 Logo 也纳入构建指纹，改图后带 ?v= 的图标 URL 会一起失效。
+  try {
+    const iconDir = path.join(WWW_DIR, "icons", "systems");
+    for (const name of fs.readdirSync(iconDir).filter((n) => n.endsWith(".svg")).sort()) {
+      files.push(path.join(iconDir, name));
+    }
+  } catch {}
   const h = crypto.createHash("sha256");
   h.update(`retrotoys-build\0${APP_VERSION}\0`);
   for (const file of files) {
@@ -162,6 +196,25 @@ const MIME = {
 
 function log(...args) {
   console.log(new Date().toISOString(), ...args);
+}
+
+const boxart = createBoxartService({ saveDir: SAVE_DIR, log });
+
+/** 有并发上限的 map；保持输入顺序返回结果。 */
+async function mapLimit(items, limit, fn) {
+  const arr = Array.from(items);
+  if (!arr.length) return [];
+  const results = new Array(arr.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), arr.length) }, async () => {
+    while (true) {
+      const i = next++;
+      if (i >= arr.length) return;
+      results[i] = await fn(arr[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 function md5(s) {
@@ -244,7 +297,15 @@ async function ensureGzipFile(abs, cachePath) {
     return null;
   };
   const ready = await good();
-  if (ready) return ready;
+  if (ready) {
+    // sweepRomGzipCache 用 mtime 判断「最近是否被访问」；命中缓存时按需刷新，
+    // 每个文件最多每 6 小时写一次 mtime，避免每次请求都产生磁盘写入。
+    if (Date.now() - ready.mtimeMs > ROM_GZIP_TOUCH_INTERVAL) {
+      const now = new Date();
+      fsp.utimes(cachePath, now, now).catch(() => {});
+    }
+    return ready;
+  }
   const failedAt = romGzipFailed.get(cachePath);
   if (failedAt && Date.now() - failedAt < 30 * 1000) return null;
   if (romGzipJobs.has(cachePath)) return romGzipJobs.get(cachePath);
@@ -443,12 +504,29 @@ function safeJoin(base, rel) {
 
 function sendJSON(res, code, obj) {
   const body = Buffer.from(JSON.stringify(obj));
-  res.writeHead(code, {
+  const req = res.req;
+  const headers = {
     "Content-Type": "application/json; charset=utf-8",
-    "Content-Length": body.length,
     "Cache-Control": "no-store",
     "X-Retro-Build": BUILD_ID,
-  });
+  };
+  if (req && acceptsGzip(req) && body.length >= 1024) {
+    let gz;
+    try {
+      gz = zlib.gzipSync(body, { level: 6 });
+    } catch {
+      gz = null;
+    }
+    if (gz) {
+      headers["Content-Encoding"] = "gzip";
+      headers.Vary = "Accept-Encoding";
+      headers["Content-Length"] = gz.length;
+      res.writeHead(code, headers);
+      return res.end(gz);
+    }
+  }
+  headers["Content-Length"] = body.length;
+  res.writeHead(code, headers);
   res.end(body);
 }
 
@@ -512,22 +590,22 @@ async function walk(dir, rootIndex, out, depth) {
   } catch (e) {
     return;
   }
-  for (const ent of entries) {
+  await mapLimit(entries, 12, async (ent) => {
     const name = ent.name;
-    if (name.startsWith(".") || SKIP_DIR.has(name.toLowerCase())) continue;
+    if (name.startsWith(".") || SKIP_DIR.has(name.toLowerCase())) return;
     const full = path.join(dir, name);
     if (ent.isDirectory()) {
       await walk(full, rootIndex, out, depth + 1);
-      continue;
+      return;
     }
-    if (!ent.isFile()) continue;
+    if (!ent.isFile()) return;
     const dot = name.lastIndexOf(".");
-    if (dot <= 0) continue;
+    if (dot <= 0) return;
     const ext = name.slice(dot + 1).toLowerCase();
-    if (!ROM_EXT.has(ext)) continue;
+    if (!ROM_EXT.has(ext)) return;
     const relPath = path.relative(ROM_DIRS[rootIndex], full).split(path.sep).join("/");
     const det = detectSystem(relPath);
-    if (!det.system) continue;
+    if (!det.system) return;
     const id = gameIdOf(rootIndex, relPath);
     const stat = await fsp.stat(full).catch(() => null);
     out.set(id, {
@@ -543,7 +621,7 @@ async function walk(dir, rootIndex, out, depth) {
       mtime: stat ? stat.mtimeMs : 0,
       folder: relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "",
     });
-  }
+  });
 }
 
 /**
@@ -688,6 +766,7 @@ function publicGame(g) {
     file: g.file,
     ext: g.ext,
     system: g.system,
+    systemShort: sys ? sys.short : g.system,
     systemLabel: sys ? sys.label : g.system,
     core: g.core,
     size: g.size,
@@ -712,29 +791,76 @@ async function ensureDir(p) {
   return p;
 }
 
+// 同一用户配置文件的读改写串行化，避免多标签页/多设备同时修改时互相覆盖。
+const configWriteChains = new Map();
+function withConfigWriteLock(file, fn) {
+  const prev = configWriteChains.get(file) || Promise.resolve();
+  const run = prev.catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
+  configWriteChains.set(file, tail);
+  tail.then(() => {
+    if (configWriteChains.get(file) === tail) configWriteChains.delete(file);
+  });
+  return run;
+}
+
+// 用户配置读取的短 TTL 缓存：/api/games 等高频接口不必每次读盘。
+// 本进程写入后立即更新缓存；TTL 只用于兜底外部手工修改/迁移场景。
+const userJsonCache = new Map(); // file -> { raw, at }
+const USER_JSON_CACHE_TTL = 5000;
+
 async function readUserJSON(user, name, fallback) {
   const file = path.join(userDir(user), `${name}.json`);
+  const cached = userJsonCache.get(file);
+  if (cached && Date.now() - cached.at < USER_JSON_CACHE_TTL) {
+    try {
+      return JSON.parse(cached.raw);
+    } catch {
+      userJsonCache.delete(file);
+    }
+  }
   try {
-    return JSON.parse(await fsp.readFile(file, "utf8"));
+    const raw = await fsp.readFile(file, "utf8");
+    const data = JSON.parse(raw);
+    userJsonCache.set(file, { raw, at: Date.now() });
+    return data;
   } catch {}
   const legacy = path.join(LEGACY_CONFIG_DIR, user.id, `${name}.json`);
   try {
     const data = JSON.parse(await fsp.readFile(legacy, "utf8"));
     // 迁移失败不影响本次读取；下次写入仍会落到 NAS。
-    writeUserJSON(user, name, data).catch(() => {});
+    writeUserJSONUnlocked(user, name, data).catch(() => {});
     return data;
   } catch {
     return fallback;
   }
 }
 
-async function writeUserJSON(user, name, data) {
+async function writeUserJSONUnlocked(user, name, data) {
   const dir = await ensureDir(userDir(user));
   const file = path.join(dir, `${name}.json`);
   // 唯一临时文件：并发写入时不会互相覆盖临时名
+  const json = JSON.stringify(data, null, 2);
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify(data, null, 2));
+  await fsp.writeFile(tmp, json);
   await fsp.rename(tmp, file);
+  userJsonCache.set(file, { raw: json, at: Date.now() });
+}
+
+async function writeUserJSON(user, name, data) {
+  const file = path.join(userDir(user), `${name}.json`);
+  return withConfigWriteLock(file, () => writeUserJSONUnlocked(user, name, data));
+}
+
+/** 在配置写锁内完成「读取 -> 修改 -> 写回」，返回写入后的值。 */
+async function mutateUserJSON(user, name, fallback, mutator) {
+  const file = path.join(userDir(user), `${name}.json`);
+  return withConfigWriteLock(file, async () => {
+    const current = await readUserJSON(user, name, fallback);
+    const next = await mutator(current);
+    await writeUserJSONUnlocked(user, name, next);
+    return next;
+  });
 }
 
 function saveDirOf(user, gameId) {
@@ -755,17 +881,22 @@ async function listSaves(user, gameId) {
   } catch {
     return result;
   }
-  for (const name of entries) {
+  const metas = await mapLimit(entries, 8, async (name) => {
     const full = path.join(dir, name);
     const stat = await fsp.stat(full).catch(() => null);
-    if (!stat || !stat.isFile()) continue;
+    if (!stat || !stat.isFile()) return null;
+    return { name, size: stat.size, updatedAt: stat.mtimeMs };
+  });
+  for (const meta of metas) {
+    if (!meta) continue;
+    const { name } = meta;
     if (name === "backup.state") {
-      result.backup = { size: stat.size, updatedAt: stat.mtimeMs };
+      result.backup = { size: meta.size, updatedAt: meta.updatedAt };
       continue;
     }
     const m = /^(auto|quick|cheat|[1-9])\.(state|sram)$/.exec(name);
     if (!m) continue;
-    const item = { slot: m[1], kind: m[2], size: stat.size, updatedAt: stat.mtimeMs };
+    const item = { slot: m[1], kind: m[2], size: meta.size, updatedAt: meta.updatedAt };
     if (m[1] === "cheat") {
       // 新核心支持即时存档时优先用 cheat.state；旧的 cheat.sram 仅作兜底。
       if (m[2] === "state" || !result.cheat) result.cheat = item;
@@ -827,8 +958,12 @@ async function serveStatic(req, res, urlPath) {
   // 目录。loader.js 动态 import 的 emulator.min.js、src/*、cores/* 都不带
   // 查询参数，旧版本被 WebView 按 max-age 缓存后不会再请求；换路径段才能
   // 强制换缓存键。保留原路径请求以兼容尚未刷新的旧页面。
-  const ejsVersioned = /^emulatorjs\/v[0-9a-f]{6,}\/(.+)$/i.exec(rel);
-  if (ejsVersioned) rel = `emulatorjs/${ejsVersioned[1]}`;
+  let ejsCurrentBuild = false;
+  const ejsVersioned = /^emulatorjs\/v([0-9a-f]{6,})\/(.+)$/i.exec(rel);
+  if (ejsVersioned) {
+    ejsCurrentBuild = ejsVersioned[1].toLowerCase() === String(BUILD_ID).toLowerCase();
+    rel = `emulatorjs/${ejsVersioned[2]}`;
+  }
   // 兼容旧版 EmulatorJS 前端：4.3 的码库加载器会先请求
   // cheats/<system>/cheats.json。RetroToys 每个系统目录只放 <system>.json，
   // 这里做同名别名。否则该请求 404，而飞牛网关会把 404 回退成 200 的前端
@@ -846,13 +981,80 @@ async function serveStatic(req, res, urlPath) {
   const ext = path.extname(abs).toLowerCase();
   // HTML 需要动态注入 <base>，其余静态资源继续走 sendFile（支持 Range）
   if (ext === ".html" || ext === ".htm") return sendHtmlWithBase(req, res, abs);
-  // EmulatorJS 的 loader.js 会按相对路径动态 import emulator.min.js 和
-  // src/* 模块，这些 URL 不带版本参数。若对 emulatorjs/ 做长缓存，升级后
-  // 浏览器会在 max-age 内继续跑旧运行时（例如 4.3 的连发功能完全看不到）。
-  // 统一改为 no-cache：命中 ETag 时只回 304，未变化不传内容；升级后第一次
-  // 请求就会拿到新文件。ROM 不走这里，/api/games/:id/rom 的缓存策略不受影响。
-  const cache = "no-cache";
+
+  // 带当前构建指纹的资源（HTML 里注入的 css/js ?v=BUILD_ID，以及
+  // /emulatorjs/v<build>/）内容不会随版本变化，可以交给浏览器长期缓存；
+  // 其余资源（手机从旧页面直接请求的 js/cheats 等）保持 no-cache 重验证。
+  let versionParam = "";
+  try {
+    versionParam = new URL(req.url || "/", "http://localhost").searchParams.get("v") || "";
+  } catch {}
+  const queryVersioned = versionParam === BUILD_ID && /^(?:\.css|\.js|\.svg)$/i.test(ext);
+  const cache = (queryVersioned || ejsCurrentBuild)
+    ? "public, max-age=31536000, immutable"
+    : "no-cache";
   return sendFile(req, res, abs, stat, cache);
+}
+
+// ---------------------------------------------------------------- 静态文件压缩
+// 中继带宽较低时，play.js（~180KB）、金手指 JSON（单系统最大 ~3.5MB）等文本
+// 资源压缩收益明显。压缩结果按 (路径, size-mtime) 缓存在内存中，上限 64MB。
+const gzipAsync = promisify(zlib.gzip);
+const STATIC_GZIP_MIN_SIZE = 1024;
+const STATIC_GZIP_MAX_SIZE = 16 * 1024 * 1024;
+const STATIC_GZIP_CACHE_MAX = 64 * 1024 * 1024;
+const staticGzipCache = new Map();
+const staticGzipInflight = new Map();
+let staticGzipBytes = 0;
+
+function isCompressibleMime(type) {
+  return /^(?:text\/|application\/(?:javascript|json|xml|x-javascript)|image\/svg\+xml)/i.test(String(type || ""));
+}
+
+function storeStaticGzip(abs, key, buf) {
+  const prev = staticGzipCache.get(abs);
+  if (prev) staticGzipBytes -= prev.buf.length;
+  staticGzipCache.set(abs, { key, buf, at: Date.now() });
+  staticGzipBytes += buf.length;
+  while (staticGzipBytes > STATIC_GZIP_CACHE_MAX && staticGzipCache.size > 1) {
+    let oldestKey = null;
+    let oldestAt = Infinity;
+    for (const [k, v] of staticGzipCache) {
+      if (v.at < oldestAt) {
+        oldestAt = v.at;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey === null) break;
+    const old = staticGzipCache.get(oldestKey);
+    staticGzipCache.delete(oldestKey);
+    staticGzipBytes -= old.buf.length;
+  }
+  return buf;
+}
+
+async function getStaticGzip(abs, stat) {
+  const key = `${stat.size}-${Math.floor(stat.mtimeMs)}`;
+  const hit = staticGzipCache.get(abs);
+  if (hit && hit.key === key) {
+    hit.at = Date.now();
+    return hit.buf;
+  }
+  const flightKey = `${abs}|${key}`;
+  if (staticGzipInflight.has(flightKey)) return staticGzipInflight.get(flightKey);
+  const job = (async () => {
+    try {
+      const raw = await fsp.readFile(abs);
+      const gz = await gzipAsync(raw, { level: 6 });
+      return storeStaticGzip(abs, key, gz);
+    } catch {
+      return null;
+    } finally {
+      staticGzipInflight.delete(flightKey);
+    }
+  })();
+  staticGzipInflight.set(flightKey, job);
+  return job;
 }
 
 async function sendFile(req, res, abs, stat, cacheControl, extraHeaders) {
@@ -860,18 +1062,38 @@ async function sendFile(req, res, abs, stat, cacheControl, extraHeaders) {
   const type = MIME[ext] || "application/octet-stream";
   const cc = cacheControl || "no-cache";
   const noStore = /(?:^|,)\s*no-store\b/i.test(cc);
-  const etag = (extraHeaders && extraHeaders.ETag) || `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const etagBaseValue = (extraHeaders && extraHeaders.ETag) || `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
   const lastModified = stat.mtime.toUTCString();
+  const wantsGzip = Boolean(
+    req &&
+    acceptsGzip(req) &&
+    !req.headers.range &&
+    isCompressibleMime(type) &&
+    stat.size >= STATIC_GZIP_MIN_SIZE &&
+    stat.size <= STATIC_GZIP_MAX_SIZE &&
+    !(extraHeaders && extraHeaders["Content-Encoding"])
+  );
+  let gzBody = null;
+  if (wantsGzip) gzBody = await getStaticGzip(abs, stat);
+  const useGzip = Boolean(gzBody);
+  const etag = useGzip ? etagGzip(etagBaseValue) : etagBaseValue;
+  const vary = isCompressibleMime(type) ? { Vary: "Accept-Encoding" } : {};
+
   const headers = Object.assign(
     {
       "Content-Type": type,
-      "Accept-Ranges": "bytes",
+      "Accept-Ranges": useGzip ? "none" : "bytes",
       "Cache-Control": cc,
       "X-Retro-Build": BUILD_ID,
     },
+    vary,
     noStore ? {} : { ETag: etag, "Last-Modified": lastModified },
     extraHeaders || {}
   );
+  if (useGzip) {
+    headers["Content-Encoding"] = "gzip";
+    headers["Content-Length"] = gzBody.length;
+  }
 
   // 普通静态资源的条件请求：ETag 优先，其次 Last-Modified。
   // 大文件（前端脚本/ROM）命中 304 时不再重复传输。
@@ -892,7 +1114,7 @@ async function sendFile(req, res, abs, stat, cacheControl, extraHeaders) {
       const h304 = Object.assign({}, headers);
       delete h304["Content-Length"];
       delete h304["Content-Type"];
-      delete h304["Accept-Ranges"];
+      if (!useGzip) delete h304["Accept-Ranges"];
       h304.ETag = etag;
       h304["Last-Modified"] = lastModified;
       h304["Cache-Control"] = cc;
@@ -900,6 +1122,12 @@ async function sendFile(req, res, abs, stat, cacheControl, extraHeaders) {
       res.writeHead(304, h304);
       return res.end();
     }
+  }
+
+  if (useGzip) {
+    res.writeHead(200, headers);
+    if (req.method === "HEAD") return res.end();
+    return res.end(gzBody);
   }
 
   const range = req.headers.range;
@@ -1002,6 +1230,7 @@ route("GET", "/api/me", async (req, res) => {
     build: BUILD_ID,
     gatewayPrefix: GATEWAY_PREFIX,
     romDirs: ROM_DIRS.map((p) => path.basename(p)),
+    boxartDisabled: boxart.disabled,
   });
 });
 
@@ -1043,6 +1272,7 @@ route("POST", "/api/library/refresh", async (req, res) => {
   // 先刷新授权目录，再扫描；新授权的挂载目录无需重启应用。
   await refreshRomDirsFromAuth();
   await scanLibrary();
+  boxartLookupCache.clear();
   sendJSON(res, 200, { ok: true, total: library.size, scannedAt: libraryScannedAt, romDirs: ROM_DIRS.length });
 });
 
@@ -1318,9 +1548,11 @@ async function readCheats(user, gameId) {
 async function writeCheats(user, gameId, cheats) {
   const dir = await ensureDir(saveDirOf(user, gameId));
   const file = path.join(dir, "cheats.json");
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify({ version: 1, initialized: true, cheats }, null, 2));
-  await fsp.rename(tmp, file);
+  await withSaveWriteLock(file, async () => {
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    await fsp.writeFile(tmp, JSON.stringify({ version: 1, initialized: true, cheats }, null, 2));
+    await fsp.rename(tmp, file);
+  });
 }
 
 route("GET", "/api/games/:id/cheats", async (req, res, params) => {
@@ -1421,12 +1653,17 @@ async function readEjsSettings(user, gameId) {
   }
 }
 
-async function writeEjsSettings(user, gameId, settings) {
+async function writeEjsSettingsUnlocked(user, gameId, settings) {
   const dir = await ensureDir(saveDirOf(user, gameId));
   const file = ejsSettingsFileOf(user, gameId);
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   await fsp.writeFile(tmp, JSON.stringify(settings, null, 2));
   await fsp.rename(tmp, file);
+}
+
+async function writeEjsSettings(user, gameId, settings) {
+  const file = ejsSettingsFileOf(user, gameId);
+  return withSaveWriteLock(file, () => writeEjsSettingsUnlocked(user, gameId, settings));
 }
 
 route("GET", "/api/games/:id/ejs-settings", async (req, res, params) => {
@@ -1448,12 +1685,15 @@ async function saveEjsSettings(req, res, params) {
   const settings = sanitizeEjsSettings(body && body.settings);
   if (!settings) return sendError(res, 400, "invalid settings payload");
   // 旧版客户端（1.1.8）不带 orientation：保留 NAS 上已有的横竖屏偏好，
-  // 避免另一台设备用旧版上传设置时把它清掉。
-  if (!settings.orientation) {
-    const prev = await readEjsSettings(user, game.id);
-    if (prev && prev.orientation) settings.orientation = prev.orientation;
-  }
-  await writeEjsSettings(user, game.id, settings);
+  // 避免另一台设备用旧版上传设置时把它清掉。读改写整段放进写锁，避免并发覆盖。
+  const file = ejsSettingsFileOf(user, game.id);
+  await withSaveWriteLock(file, async () => {
+    if (!settings.orientation) {
+      const prev = await readEjsSettings(user, game.id);
+      if (prev && prev.orientation) settings.orientation = prev.orientation;
+    }
+    await writeEjsSettingsUnlocked(user, game.id, settings);
+  });
   sendJSON(res, 200, { ok: true, settings });
 }
 
@@ -1475,11 +1715,16 @@ route("POST", "/api/favorites", async (req, res) => {
   const body = await readJSONBody(req);
   const game = getGame(String(body.id || ""));
   if (!game) return sendError(res, 404, "game not found");
-  let favs = await readUserJSON(user, "favorites", []);
-  const exists2 = favs.some((f) => f.id === game.id);
-  if (body.favorite === false) favs = favs.filter((f) => f.id !== game.id);
-  else if (!exists2) favs.push({ id: game.id, addedAt: Date.now() });
-  await writeUserJSON(user, "favorites", favs);
+  await mutateUserJSON(user, "favorites", [], (current) => {
+    const favs = Array.isArray(current) ? current.filter((f) => f && typeof f === "object") : [];
+    const idx = favs.findIndex((f) => f.id === game.id);
+    if (body.favorite === false) {
+      if (idx >= 0) favs.splice(idx, 1);
+    } else if (idx < 0) {
+      favs.push({ id: game.id, addedAt: Date.now() });
+    }
+    return favs;
+  });
   sendJSON(res, 200, { ok: true, favorite: body.favorite !== false });
 });
 
@@ -1491,6 +1736,7 @@ const SETTINGS_DEFAULTS = {
   defaultCore: {},
   showHiddenSystems: false,
   gamepadEnabled: true,
+  autoScrapeBoxart: true,
 };
 
 const SETTINGS_THEMES = new Set(["dark", "light", "auto"]);
@@ -1504,7 +1750,7 @@ function sanitizeSettings(input, base) {
   if (Number.isFinite(input.autoSaveInterval)) {
     next.autoSaveInterval = Math.min(600, Math.max(0, Math.round(input.autoSaveInterval)));
   }
-  for (const key of ["confirmExit", "showHiddenSystems", "gamepadEnabled"]) {
+  for (const key of ["confirmExit", "showHiddenSystems", "gamepadEnabled", "autoScrapeBoxart"]) {
     if (typeof input[key] === "boolean") next[key] = input[key];
   }
   if (input.defaultCore && typeof input.defaultCore === "object" && !Array.isArray(input.defaultCore)) {
@@ -1528,9 +1774,10 @@ route("GET", "/api/settings", async (req, res) => {
 route("POST", "/api/settings", async (req, res) => {
   const user = currentUser(req);
   const body = await readJSONBody(req);
-  const saved = sanitizeSettings(await readUserJSON(user, "settings", {}), SETTINGS_DEFAULTS);
-  const next = sanitizeSettings(Object.assign({}, saved, body), saved);
-  await writeUserJSON(user, "settings", next);
+  const next = await mutateUserJSON(user, "settings", {}, (current) => {
+    const saved = sanitizeSettings(current, SETTINGS_DEFAULTS);
+    return sanitizeSettings(Object.assign({}, saved, body), saved);
+  });
   sendJSON(res, 200, next);
 });
 
@@ -1704,17 +1951,19 @@ route("POST", "/api/prefs", async (req, res) => {
   const user = currentUser(req);
   const body = await readJSONBody(req, 512 * 1024);
   const raw = body && body.prefs !== undefined ? body.prefs : body;
-  const base = sanitizePrefs(await readUserJSON(user, "prefs", {}), prefsDefaults());
-  const next = sanitizePrefs(raw, base);
-  // 最近游玩按 id 合并，避免两台设备互相覆盖 plays/at；其他字段仍是浅合并。
-  if (raw && typeof raw === "object" && !Array.isArray(raw) &&
-      (Array.isArray(raw.recentGames) || Array.isArray(raw.recentGamesRemoved))) {
-    const incoming = Array.isArray(raw.recentGames) ? next.recentGames : [];
-    const merged = mergeRecentGames(base.recentGames, incoming, next.recentGamesRemoved);
-    next.recentGames = merged.list;
-    next.recentGamesRemoved = merged.removed;
-  }
-  await writeUserJSON(user, "prefs", next);
+  const next = await mutateUserJSON(user, "prefs", {}, (current) => {
+    const base = sanitizePrefs(current, prefsDefaults());
+    const mergedNext = sanitizePrefs(raw, base);
+    // 最近游玩按 id 合并，避免两台设备互相覆盖 plays/at；其他字段仍是浅合并。
+    if (raw && typeof raw === "object" && !Array.isArray(raw) &&
+        (Array.isArray(raw.recentGames) || Array.isArray(raw.recentGamesRemoved))) {
+      const incoming = Array.isArray(raw.recentGames) ? mergedNext.recentGames : [];
+      const merged = mergeRecentGames(base.recentGames, incoming, mergedNext.recentGamesRemoved);
+      mergedNext.recentGames = merged.list;
+      mergedNext.recentGamesRemoved = merged.removed;
+    }
+    return mergedNext;
+  });
   sendJSON(res, 200, { ok: true, prefs: next });
 });
 
@@ -1847,13 +2096,18 @@ route("POST", "/api/bios/:system/:file", async (req, res, params) => {
   sendJSON(res, 200, { ok: true, size: body.length });
 });
 
-// --- 封面：只读取 ROM 同目录或 boxart/ 子目录里的本地图片，不访问外部网络
-route("GET", "/api/boxart/:id", async (req, res, params) => {
-  const game = getGame(params.id);
-  if (!game) return sendError(res, 404, "game not found");
-  const romAbs = romPathOf(game);
-  if (!romAbs) return sendError(res, 404, "no boxart");
+// --- 封面
+//
+// 查找顺序：
+//   1. 用户放在 ROM 同目录 / boxart/ / media/boxart/ 的本地图片（用户素材优先）；
+//   2. 在线刮削下载到共享目录 .retrotoys/boxart/ 的缓存。
+// 刮削只在用户点击「刮削封面」或开启自动刮削时触发，详见 boxart.js。
+const boxartLookupCache = new Map(); // gameId -> { path: string|null, checkedAt }
+const BOXART_LOOKUP_TTL = 30 * 1000;
 
+async function findLocalBoxart(game) {
+  const romAbs = romPathOf(game);
+  if (!romAbs) return null;
   const dir = path.dirname(romAbs);
   const base = path.basename(romAbs, path.extname(romAbs));
   const candidates = [];
@@ -1862,14 +2116,293 @@ route("GET", "/api/boxart/:id", async (req, res, params) => {
     candidates.push(path.join(dir, "boxart", `${base}.${ext}`));
     candidates.push(path.join(dir, "media", "boxart", `${base}.${ext}`));
   }
-
   for (const abs of candidates) {
     const stat = await fsp.stat(abs).catch(() => null);
+    if (stat && stat.isFile()) return { abs, stat };
+  }
+  return null;
+}
+
+async function readRomInfo(game) {
+  if (!game) return null;
+  const abs = romPathOf(game);
+  if (!abs) return null;
+  return readRomInfoFromFile(abs, game.system);
+}
+
+const romCrcCache = new Map();
+async function getRomCrc32(game) {
+  const abs = romPathOf(game);
+  if (!abs) return "";
+  const st = await fsp.stat(abs).catch(() => null);
+  if (!st || !st.isFile()) return "";
+  const key = `${abs}|${st.size}|${Math.floor(st.mtimeMs)}`;
+  if (romCrcCache.has(key)) return romCrcCache.get(key);
+  let hex = "";
+  try {
+    hex = await crc32File(abs);
+  } catch {
+    return "";
+  }
+  if (romCrcCache.size > 1000) romCrcCache.clear();
+  romCrcCache.set(key, hex);
+  return hex;
+}
+
+async function findBoxart(game) {
+  const now = Date.now();
+  const cached = boxartLookupCache.get(game.id);
+  if (cached && now - cached.checkedAt < BOXART_LOOKUP_TTL) {
+    if (!cached.path) return null;
+    const stat = await fsp.stat(cached.path).catch(() => null);
+    if (stat && stat.isFile()) return { abs: cached.path, stat };
+    boxartLookupCache.delete(game.id);
+  }
+  const local = await findLocalBoxart(game);
+  if (local) {
+    boxartLookupCache.set(game.id, { path: local.abs, checkedAt: now });
+    return local;
+  }
+  const scraped = await boxart.findCached(game);
+  if (scraped) {
+    const stat = await fsp.stat(scraped).catch(() => null);
     if (stat && stat.isFile()) {
-      return sendFile(req, res, abs, stat, "public, max-age=86400");
+      boxartLookupCache.set(game.id, { path: scraped, checkedAt: now });
+      return { abs: scraped, stat };
     }
   }
-  return sendError(res, 404, "no boxart");
+  boxartLookupCache.set(game.id, { path: null, checkedAt: now });
+  return null;
+}
+
+route("GET", "/api/boxart/:id", async (req, res, params) => {
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  const found = await findBoxart(game);
+  if (!found) return sendError(res, 404, "no boxart");
+  let abs = found.abs;
+  let stat = found.stat;
+  let wantThumb = false;
+  try {
+    wantThumb = new URL(req.url, "http://localhost").searchParams.get("thumb") === "1";
+  } catch {}
+  if (wantThumb) {
+    const thumb = await boxart.ensureThumbnail(game, found.abs);
+    if (thumb) {
+      const thumbStat = await fsp.stat(thumb).catch(() => null);
+      if (thumbStat && thumbStat.isFile()) {
+        abs = thumb;
+        stat = thumbStat;
+      }
+    }
+  }
+  return sendFile(req, res, abs, stat, "public, max-age=86400");
+});
+
+// --- 在线封面刮削任务
+const scrapeJobs = new Map();
+let scrapeJobSeq = 0;
+let activeScrapeJob = null;
+
+function publicScrapeJob(job) {
+  return {
+    jobId: job.id,
+    state: job.state,
+    scope: job.scope || "",
+    scopeTotal: job.scopeTotal || 0,
+    existing: job.existing || 0,
+    pendingTotal: job.pendingTotal || 0,
+    total: job.total,
+    done: job.done,
+    found: job.found,
+    notFound: job.notFound,
+    failed: job.failed,
+    skipped: job.skipped,
+    remaining: Math.max(0, (job.pendingTotal || 0) - job.total),
+    current: job.current || "",
+    error: job.error || null,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt || null,
+  };
+}
+
+async function runScrapeJob(job, targets, force) {
+  let consecutiveErrors = 0;
+  try {
+    await mapLimit(targets, 3, async (game) => {
+      if (job.state !== "running") return;
+      job.current = game.name;
+      let result;
+      try {
+        result = await boxart.scrapeGame(game, {
+          force,
+          romInfo: await readRomInfo(game),
+          getCrc: () => getRomCrc32(game),
+        });
+      } catch (err) {
+        result = { status: "error", reason: String((err && err.message) || err) };
+      }
+      if (job.state !== "running") return;
+      if (result.status === "found") {
+        job.found++;
+        boxartLookupCache.delete(game.id);
+        consecutiveErrors = 0;
+      } else if (result.status === "exists") {
+        job.skipped++;
+        consecutiveErrors = 0;
+      } else if (result.status === "not_found") {
+        job.notFound++;
+        consecutiveErrors = 0;
+      } else {
+        job.failed++;
+        if (result.reason === "disabled" || result.reason === "invalid_game") consecutiveErrors = 0;
+        else consecutiveErrors++;
+        if (consecutiveErrors >= 8) {
+          job.state = "error";
+          job.error = "封面数据源暂时不可用（网络或上游限流）";
+        }
+      }
+      job.done++;
+    });
+  } catch (err) {
+    job.state = "error";
+    job.error = String((err && err.message) || err);
+  }
+  if (job.state === "running") job.state = "done";
+  job.current = "";
+  job.finishedAt = Date.now();
+  if (activeScrapeJob === job) activeScrapeJob = null;
+  const timer = setTimeout(() => scrapeJobs.delete(job.id), 10 * 60 * 1000);
+  if (timer.unref) timer.unref();
+  log(`boxart scrape ${job.state}: scope=${job.scope || "all"} scopeTotal=${job.scopeTotal} existing=${job.existing} pending=${job.pendingTotal} batch=${job.total} found=${job.found} notFound=${job.notFound} failed=${job.failed}`);
+}
+
+route("GET", "/api/boxart/scrape/:jobId", async (req, res, params) => {
+  const job = scrapeJobs.get(params.jobId);
+  if (!job) return sendError(res, 404, "scrape job not found");
+  sendJSON(res, 200, publicScrapeJob(job));
+});
+
+route("POST", "/api/boxart/scrape", async (req, res) => {
+  currentUser(req);
+  if (boxart.disabled) return sendError(res, 503, "boxart scraping disabled");
+  let body;
+  try {
+    body = await readJSONBody(req, 64 * 1024);
+  } catch {
+    return sendError(res, 400, "invalid scrape payload");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) body = {};
+
+  if (activeScrapeJob && activeScrapeJob.state === "running") {
+    const existing = publicScrapeJob(activeScrapeJob);
+    return sendJSON(res, 200, Object.assign(existing, { alreadyRunning: true }));
+  }
+
+  let candidates = [];
+  let scope = "";
+  if (Array.isArray(body.ids)) {
+    scope = "selected";
+    const seen = new Set();
+    for (const raw of body.ids.slice(0, 500)) {
+      const id = String(raw || "").trim();
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || seen.has(id)) continue;
+      const game = getGame(id);
+      if (!game) continue;
+      seen.add(id);
+      candidates.push(game);
+    }
+  } else {
+    const system = typeof body.system === "string" && /^[a-zA-Z0-9_-]{1,40}$/.test(body.system) ? body.system : "";
+    scope = system;
+    for (const game of library.values()) {
+      if (system && game.system !== system) continue;
+      candidates.push(game);
+    }
+  }
+  const scopeTotal = candidates.length;
+
+  const force = body.force === true;
+  const missingOnly = body.missingOnly !== false;
+  let existing = 0;
+  if (force) candidates = candidates.filter((g) => Boolean(boxart.systemRepos[g.system]));
+  else if (missingOnly) {
+    const missing = await mapLimit(candidates, 16, async (g) => ((await findBoxart(g)) ? null : g));
+    const filtered = missing.filter(Boolean);
+    existing = candidates.length - filtered.length;
+    candidates = filtered;
+  }
+  const pendingTotal = candidates.length;
+  const rawLimit = Number(body.limit);
+  const limit = Number.isFinite(rawLimit) ? Math.min(1000, Math.max(1, Math.trunc(rawLimit))) : 200;
+  const targets = candidates.slice(0, limit);
+  if (!targets.length) {
+    return sendJSON(res, 200, {
+      jobId: null,
+      state: "done",
+      scope,
+      scopeTotal,
+      existing,
+      pendingTotal: 0,
+      total: 0,
+      done: 0,
+      found: 0,
+      notFound: 0,
+      failed: 0,
+      skipped: 0,
+      remaining: 0,
+    });
+  }
+
+  const job = {
+    id: `j${Date.now().toString(36)}${++scrapeJobSeq}`,
+    state: "running",
+    scope,
+    scopeTotal,
+    existing,
+    pendingTotal,
+    total: targets.length,
+    done: 0,
+    found: 0,
+    notFound: 0,
+    failed: 0,
+    skipped: 0,
+    current: "",
+    error: null,
+    startedAt: Date.now(),
+    finishedAt: null,
+  };
+  scrapeJobs.set(job.id, job);
+  activeScrapeJob = job;
+  runScrapeJob(job, targets, force).catch((err) => log("scrape job fatal", err && err.message));
+  sendJSON(res, 200, publicScrapeJob(job));
+});
+
+route("POST", "/api/boxart/:id/scrape", async (req, res, params) => {
+  currentUser(req);
+  const game = getGame(params.id);
+  if (!game) return sendError(res, 404, "game not found");
+  let body = {};
+  try {
+    body = await readJSONBody(req, 8 * 1024);
+  } catch {
+    body = {};
+  }
+  const result = await boxart.scrapeGame(game, {
+    force: Boolean(body && body.force),
+    romInfo: await readRomInfo(game),
+    getCrc: () => getRomCrc32(game),
+  });
+  if (result.status === "found" || result.status === "exists") {
+    boxartLookupCache.delete(game.id);
+  }
+  sendJSON(res, 200, {
+    ok: result.status === "found" || result.status === "exists",
+    found: result.status === "found" || result.status === "exists",
+    status: result.status,
+    reason: result.reason || null,
+    file: result.file || null,
+  });
 });
 
 // ---------------------------------------------------------------- 服务

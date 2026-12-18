@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="segaSG">
+  <defs>
+    <linearGradient id="g_segaSG" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b3b8c"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="url(#g_segaSG)" stroke="#93c5fd" stroke-opacity=".5" stroke-width="1.5"/>
+  <rect x="9" y="26" width="46" height="21" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <rect x="9" y="21" width="46" height="9" rx="3" fill="#18181b"/>
+  <rect x="25" y="11" width="14" height="14" rx="1.5" fill="#e11d48" stroke="#9f1239" stroke-width="1"/>
+  <rect x="27.5" y="14" width="9" height="6" rx=".8" fill="#f8fafc"/>
+  <rect x="26" y="23" width="12" height="3.4" rx="1" fill="#0a0c10"/>
+  <rect x="13" y="38" width="12" height="3" rx="1.5" fill="#ef4444"/>
+  <circle cx="48" cy="38" r="2.6" fill="#3b82f6"/>
+  <circle cx="42" cy="38" r="2" fill="#18181b"/>
+  <rect x="13" y="43" width="7" height="2.2" rx="1" fill="#cbd5e1"/>
+</svg>

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="c64">
+  <defs>
+    <linearGradient id="g_c64" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b1c12"/>
+      <stop offset="1" stop-color="#5b4636"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="url(#g_c64)" stroke="#d6b98c" stroke-opacity=".5" stroke-width="1.5"/>
+  <path d="M7 39 L15 23 L57 23 L57 38 Q57 44 51 44 L13 44 Q7 44 7 39 Z" fill="#5b4636" stroke="#8a6f55" stroke-width="1.2"/>
+  <rect x="12" y="27" width="38" height="11" rx="2" fill="#2d241b"/>
+  <path d="M15 30 h32 M15 33 h32 M15 36 h22" stroke="#c9b79a" stroke-width="1.2" stroke-linecap="round"/>
+  <rect x="9" y="40" width="2.5" height="3" fill="#e11d48"/>
+  <rect x="11.5" y="40" width="2.5" height="3" fill="#f59e0b"/>
+  <rect x="14" y="40" width="2.5" height="3" fill="#facc15"/>
+  <rect x="16.5" y="40" width="2.5" height="3" fill="#22c55e"/>
+  <rect x="19" y="40" width="2.5" height="3" fill="#3b82f6"/>
+  <rect x="47" y="37.5" width="7" height="2" rx="1" fill="#2b2118"/>
+  <circle cx="52" cy="42" r="1.2" fill="#ef4444"/>
+</svg>

@@ -58,8 +58,12 @@
 }
 
 .play-title { min-width: 0; }
+.play-title-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.play-logo { width: 18px; height: 18px; border-radius: 5px; flex: none; display: block; }
+.play-logo[hidden] { display: none; }
 .play-title h1 {
   margin: 0;
+  min-width: 0;
   font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
@@ -812,6 +816,7 @@ body.rt-land .play-title {
   min-width: 0;
   overflow: hidden;
 }
+body.rt-land .play-title-line { gap: 5px; }
 body.rt-land .play-title h1 {
   margin: 0;
   font-size: 12px;

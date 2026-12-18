@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="arcade">
+  <defs>
+    <linearGradient id="g_arcade" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b1035"/>
+      <stop offset="1" stop-color="#4c1d95"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="url(#g_arcade)" stroke="#f472b6" stroke-opacity=".5" stroke-width="1.5"/>
+  <path d="M18 8 L46 8 L48 48 L16 48 Z" fill="#241640" stroke="#7c3aed" stroke-width="1.2"/>
+  <rect x="20" y="10" width="24" height="8" rx="2" fill="#f472b6"/>
+  <rect x="21" y="21" width="22" height="16" rx="2" fill="#0b1020" stroke="#22d3ee" stroke-width="1.2"/>
+  <rect x="23.5" y="23.5" width="17" height="11" rx="1" fill="#06b6d4"/>
+  <path d="M25 26 h5 l-4 7 h-3 Z" fill="#a5f3fc" opacity=".55"/>
+  <path d="M13 38 L51 38 L50 46 L14 46 Z" fill="#312e81" stroke="#818cf8" stroke-width="1"/>
+  <rect x="23" y="39" width="2.6" height="6" fill="#cbd5e1"/>
+  <circle cx="24.3" cy="37.5" r="3" fill="#ef4444"/>
+  <circle cx="36" cy="42" r="2.2" fill="#facc15"/>
+  <circle cx="43" cy="42" r="2.2" fill="#22d3ee"/>
+  <rect x="28" y="48" width="8" height="5" rx="1" fill="#120b24"/>
+</svg>

@@ -1,0 +1,8 @@
+{
+  "name": "retrotoys",
+  "private": true,
+  "description": "RetroToys fnOS app (zero npm runtime dependencies)",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

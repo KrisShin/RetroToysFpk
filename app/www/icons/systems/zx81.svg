@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="zx81">
+  <defs>
+    <linearGradient id="g_zx81" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b2b2e"/>
+      <stop offset="1" stop-color="#111111"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="url(#g_zx81)" stroke="#d4d4d8" stroke-opacity=".5" stroke-width="1.5"/>
+  <path d="M9 38 L16 24 L56 24 L56 37 Q56 42 50 42 L15 42 Q9 42 9 38 Z" fill="#17181a" stroke="#4b5563" stroke-width="1.2"/>
+  <rect x="13" y="28" width="38" height="10" rx="1" fill="#d1d5db"/>
+  <path d="M16 31 h32 M16 34 h32 M16 37 h22" stroke="#6b7280" stroke-width="1.2" stroke-linecap="round"/>
+  <rect x="47" y="25.5" width="7" height="2" rx="1" fill="#9ca3af"/>
+  <circle cx="15" cy="40" r="1.2" fill="#ef4444"/>
+  <rect x="41" y="39.5" width="6" height="2" rx="1" fill="#3f3f46"/>
+</svg>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="gba">
+  <defs>
+    <linearGradient id="g_gba" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e1b4b"/>
+      <stop offset="1" stop-color="#312e81"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="url(#g_gba)" stroke="#c4b5fd" stroke-opacity=".5" stroke-width="1.5"/>
+  <path d="M10 19 Q5 19 5 27 L5 37 Q5 45 12 45 L52 45 Q59 45 59 37 L59 27 Q59 19 54 19 Z" fill="#7c3aed" stroke="#c4b5fd" stroke-width="1.2"/>
+  <rect x="6" y="16" width="12" height="5" rx="2.5" fill="#5b21b6"/>
+  <rect x="46" y="16" width="12" height="5" rx="2.5" fill="#5b21b6"/>
+  <rect x="21" y="22" width="22" height="17" rx="2.5" fill="#111827"/>
+  <rect x="23.5" y="24.5" width="17" height="12" rx="1" fill="#38bdf8"/>
+  <path d="M25 26 l6 0 l-4 8 l-2 0 Z" fill="#bae6fd" opacity=".65"/>
+  <rect x="10" y="31" width="10" height="3" rx="1" fill="#2e1065"/>
+  <rect x="13.5" y="27.5" width="3" height="10" rx="1" fill="#2e1065"/>
+  <circle cx="49" cy="28.5" r="2.8" fill="#ede9fe"/>
+  <circle cx="52" cy="34.5" r="2.8" fill="#ede9fe"/>
+  <rect x="27" y="41.5" width="4" height="1.8" rx=".9" fill="#c4b5fd"/>
+  <rect x="33" y="41.5" width="4" height="1.8" rx=".9" fill="#c4b5fd"/>
+</svg>

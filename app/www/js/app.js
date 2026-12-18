@@ -49,6 +49,8 @@ const state = {
   query: "",
   sort: "name",
   me: null,
+  settings: null,
+  boxartRev: 0,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -141,6 +143,35 @@ function writeRecent(list, removedIds) {
 
 // ---------------------------------------------------------------- 渲染
 
+function systemIconUrl(key) {
+  const v = state.me && state.me.build ? `?v=${encodeURIComponent(state.me.build)}` : "";
+  return api(`/icons/systems/${encodeURIComponent(key)}.svg`) + v;
+}
+
+const SPECIAL_SYSTEM_ICONS = {
+  all: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5" fill="currentColor"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" fill="currentColor" opacity=".55"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" fill="currentColor" opacity=".55"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" fill="currentColor"/></svg>',
+  recent: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  favorites: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.8l5.9-.9z" fill="currentColor"/></svg>',
+};
+
+function appendSystemIcon(btn, key) {
+  if (SPECIAL_SYSTEM_ICONS[key]) {
+    const span = document.createElement("span");
+    span.className = "sys-logo sys-glyph";
+    span.innerHTML = SPECIAL_SYSTEM_ICONS[key];
+    btn.appendChild(span);
+    return;
+  }
+  const img = document.createElement("img");
+  img.className = "sys-logo";
+  img.width = 24;
+  img.height = 24;
+  img.alt = "";
+  img.loading = "lazy";
+  img.src = systemIconUrl(key);
+  btn.appendChild(img);
+}
+
 function renderSystems() {
   const nav = $("#systems");
   const total = state.libraryTotal || Object.values(state.counts).reduce((a, b) => a + b, 0);
@@ -158,7 +189,13 @@ function renderSystems() {
     return la.localeCompare(lb, "zh-Hans-CN");
   });
   for (const k of keys) {
-    items.push({ key: k, label: sysMap.get(k)?.label || k, count: state.counts[k] });
+    const sys = sysMap.get(k);
+    items.push({
+      key: k,
+      label: (sys && (sys.short || sys.label)) || k,
+      fullLabel: (sys && sys.label) || k,
+      count: state.counts[k],
+    });
   }
 
   nav.innerHTML = "";
@@ -166,9 +203,15 @@ function renderSystems() {
     const btn = document.createElement("button");
     btn.className = "sys-item" + (state.filter === it.key ? " active" : "");
     btn.dataset.key = it.key;
-    btn.innerHTML = `<span class="label"></span><span class="count"></span>`;
-    btn.querySelector(".label").textContent = it.label;
-    btn.querySelector(".count").textContent = it.count;
+    if (it.fullLabel) btn.title = it.fullLabel;
+    appendSystemIcon(btn, it.key);
+    const label = document.createElement("span");
+    label.className = "label";
+    label.textContent = it.label;
+    const count = document.createElement("span");
+    count.className = "count";
+    count.textContent = it.count;
+    btn.append(label, count);
     btn.addEventListener("click", () => {
       state.filter = it.key;
       saveFilter();
@@ -180,20 +223,40 @@ function renderSystems() {
 }
 
 function coverFor(game) {
-  const url = api(`/api/boxart/${encodeURIComponent(game.id)}`);
+  const query = new URLSearchParams({ thumb: "1" });
+  if (state.boxartRev) query.set("t", state.boxartRev);
+  const url = api(`/api/boxart/${encodeURIComponent(game.id)}`) + "?" + query.toString();
   const el = document.createElement("div");
   el.className = "card-cover";
   const ph = document.createElement("div");
-  ph.className = "placeholder";
-  ph.textContent = (game.ext || "??").slice(0, 4);
+  ph.className = "placeholder placeholder-logo";
+  const phLogo = document.createElement("img");
+  phLogo.src = systemIconUrl(game.system);
+  phLogo.alt = "";
+  phLogo.width = 56;
+  phLogo.height = 56;
+  phLogo.onerror = () => {
+    phLogo.remove();
+    ph.classList.remove("placeholder-logo");
+    ph.textContent = (game.ext || "??").slice(0, 4);
+  };
+  ph.appendChild(phLogo);
   el.appendChild(ph);
   const img = new Image();
+  img.className = "cover-img";
   img.loading = "lazy";
+  img.decoding = "async";
   img.alt = "";
   img.onload = () => {
+    img.classList.add("loaded");
     ph.remove();
-    el.appendChild(img);
   };
+  img.onerror = () => {
+    img.remove();
+  };
+  // 必须先挂进 DOM 再设置 src：游离的 loading="lazy" 图片在刮削后重渲染时
+  // 不会发起请求，onload 永不触发，会一直停在兜底机型 Logo。
+  el.appendChild(img);
   img.src = url;
   return el;
 }
@@ -245,7 +308,17 @@ function renderGames() {
 
     const badge = document.createElement("span");
     badge.className = "card-badge";
-    badge.textContent = g.systemLabel;
+    if (g.systemLabel) badge.title = g.systemLabel;
+    const badgeLogo = document.createElement("img");
+    badgeLogo.className = "badge-logo";
+    badgeLogo.width = 14;
+    badgeLogo.height = 14;
+    badgeLogo.alt = "";
+    badgeLogo.loading = "lazy";
+    badgeLogo.src = systemIconUrl(g.system);
+    const badgeText = document.createElement("span");
+    badgeText.textContent = g.systemShort || g.systemLabel;
+    badge.append(badgeLogo, badgeText);
     card.querySelector(".card-cover").appendChild(badge);
 
     const fav = document.createElement("button");
@@ -354,6 +427,17 @@ async function loadMe() {
     state.me = await fetchJSON("/api/me");
     const versionEl = $("#app-version");
     if (versionEl) versionEl.textContent = `v${state.me.version || "?"}`;
+    if (state.me.boxartDisabled) {
+      state.boxartDisabled = true;
+      const scrapeBtn = $("#scrape-boxart");
+      if (scrapeBtn) {
+        scrapeBtn.disabled = true;
+        scrapeBtn.title = "在线封面刮削已在服务端关闭";
+      }
+      const boxartBox = $("#boxart-box");
+      if (boxartBox) boxartBox.hidden = true;
+      syncAdvancedVisibility();
+    }
     const u = state.me.user;
     $("#userbox").innerHTML = "";
     const line1 = document.createElement("div");
@@ -393,6 +477,7 @@ $("#refresh").addEventListener("click", async () => {
   try {
     await fetchJSON("/api/library/refresh", { method: "POST" });
     await loadGames();
+    maybeAutoScrape(true);
     toast("扫描完成");
   } catch (e) {
     toast("扫描失败：" + e.message);
@@ -406,7 +491,7 @@ $("#refresh").addEventListener("click", async () => {
 function syncAdvancedVisibility() {
   const details = $("#advanced-details");
   if (!details) return;
-  const anyVisible = ["#prefetch-box", "#diag-box"].some((sel) => {
+  const anyVisible = ["#prefetch-box", "#boxart-box", "#diag-box"].some((sel) => {
     const el = $(sel);
     return el && !el.hidden;
   });
@@ -547,10 +632,157 @@ function bindPrefetch() {
 
 bindPrefetch();
 
+// ---------------------------------------------------------------- 在线封面刮削
+
+let boxartScrapePromise = null;
+
+function scrapeScopeSystem() {
+  if (!state.filter || state.filter === "all" || state.filter === "recent" || state.filter === "favorites") return "";
+  return state.filter;
+}
+
+function scrapeScopeName(scope) {
+  if (!scope) return "全部游戏";
+  if (scope === "selected") return "选中游戏";
+  const sys = state.systems.find((s) => s.key === scope);
+  return (sys && (sys.short || sys.label)) || scope;
+}
+
+function startBoxartScrape(opts) {
+  opts = opts || {};
+  if (state.boxartDisabled) return Promise.resolve();
+  if (boxartScrapePromise) return boxartScrapePromise;
+  const silent = opts.silent === true;
+  const btn = $("#scrape-boxart");
+  const label = btn ? btn.querySelector("span") : null;
+  boxartScrapePromise = (async () => {
+    // 静默的自动刮削不锁定按钮，用户随时可以手动点击
+    if (btn && !silent) btn.disabled = true;
+    if (label && !silent) label.textContent = "补缺中…";
+    try {
+      const system = opts.system !== undefined ? opts.system : scrapeScopeSystem();
+      const body = {
+        missingOnly: opts.force ? false : true,
+        force: opts.force === true,
+        limit: Number(opts.limit) || 200,
+      };
+      if (system) body.system = system;
+      const started = await fetchJSON("/api/boxart/scrape", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!started.jobId) {
+        if (!silent) {
+          const scopeName = scrapeScopeName(started.scope);
+          if (started.alreadyRunning) toast("刮削任务正在进行");
+          else if (started.scopeTotal > 0) {
+            toast(`${scopeName}：共 ${started.scopeTotal} 个游戏，已有 ${started.existing} 张封面，没有需要补缺的`);
+          } else {
+            toast("当前范围没有可刮削的游戏");
+          }
+        }
+        return;
+      }
+      if (!silent) {
+        const scopeName = scrapeScopeName(started.scope);
+        const capNote = started.total < started.pendingTotal ? `，本轮先处理 ${started.total} 张` : "";
+        toast(`${scopeName}：共 ${started.scopeTotal} 个，已有 ${started.existing} 张；待补 ${started.pendingTotal} 张${capNote}`);
+      }
+      let job = started;
+      while (job.state === "running") {
+        if (label && !silent) label.textContent = `补缺 ${job.done}/${job.total}`;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        job = await fetchJSON(`/api/boxart/scrape/${encodeURIComponent(job.jobId)}`);
+      }
+      if (job.found > 0) {
+        state.boxartRev = Date.now();
+        renderGames();
+      }
+      if (job.state === "error") {
+        if (!silent) toast("封面补缺失败：" + (job.error || "未知错误"));
+      } else if (!silent) {
+        const parts = [`新补 ${job.found} 张`];
+        if (job.existing) parts.push(`已有 ${job.existing} 张未重刮`);
+        if (job.notFound) parts.push(`未匹配 ${job.notFound} 张`);
+        if (job.failed) parts.push(`失败 ${job.failed} 张`);
+        if (job.remaining) parts.push(`本轮上限外还剩 ${job.remaining} 张`);
+        toast("封面补缺完成：" + parts.join("，"));
+      }
+    } catch (e) {
+      if (!silent) toast("封面补缺失败：" + ((e && e.message) || e));
+    } finally {
+      if (btn && !silent) btn.disabled = false;
+      if (label && !silent) label.textContent = "刮封面";
+      boxartScrapePromise = null;
+    }
+  })();
+  return boxartScrapePromise;
+}
+
+function maybeAutoScrape(afterScan) {
+  if (state.boxartDisabled) return;
+  if (!state.settings || state.settings.autoScrapeBoxart === false) return;
+  if (!state.libraryTotal) return;
+  if (!afterScan) {
+    try {
+      const last = Number(localStorage.getItem("retrotoys.boxartAutoScrapeAt") || "0");
+      if (Date.now() - last < 12 * 3600 * 1000) return;
+    } catch {}
+  }
+  try {
+    localStorage.setItem("retrotoys.boxartAutoScrapeAt", String(Date.now()));
+  } catch {}
+  startBoxartScrape({ silent: true, system: "", limit: 120 });
+}
+
+async function loadUiSettings() {
+  let settings = null;
+  try {
+    settings = await fetchJSON("/api/settings");
+  } catch {}
+  state.settings = Object.assign({ autoScrapeBoxart: true }, settings || {});
+  const toggle = $("#auto-scrape-toggle");
+  if (toggle) toggle.checked = state.settings.autoScrapeBoxart !== false;
+}
+
+$("#scrape-boxart")?.addEventListener("click", async () => {
+  // 若后台静默自动刮削正在跑，等它结束后再按完整缺失清单补缺，
+  // 避免手动点击被自动任务的 120 张上限截断。
+  if (boxartScrapePromise) {
+    const btn = $("#scrape-boxart");
+    const label = btn ? btn.querySelector("span") : null;
+    if (btn) btn.disabled = true;
+    if (label) label.textContent = "等待当前任务…";
+    try { await boxartScrapePromise; } catch {}
+    if (btn) btn.disabled = false;
+    if (label) label.textContent = "刮封面";
+  }
+  startBoxartScrape({ limit: 1000 });
+});
+
+$("#auto-scrape-toggle")?.addEventListener("change", async (e) => {
+  const checked = e.target.checked;
+  try {
+    const next = await fetchJSON("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ autoScrapeBoxart: checked }),
+    });
+    state.settings = Object.assign({}, state.settings, next);
+    toast(checked ? "已开启自动刮削封面" : "已关闭自动刮削封面");
+    if (checked) maybeAutoScrape(false);
+  } catch (err) {
+    e.target.checked = !checked;
+    toast("保存失败：" + err.message);
+  }
+});
+
 (async function init() {
   try {
     // 先用本地缓存立即渲染；NAS 上的偏好到达后再刷新「最近游玩」。
     await loadMe();
+    await loadUiSettings();
     await loadGames();
   } catch (e) {
     $("#loading").textContent = "加载失败：" + e.message;
@@ -567,4 +799,5 @@ bindPrefetch();
   if (window.RT_ROM_CACHE) {
     RT_ROM_CACHE.startPrefetch({ reason: "home", apiBase: API });
   }
+  maybeAutoScrape(false);
 })();

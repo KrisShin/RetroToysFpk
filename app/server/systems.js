@@ -5,6 +5,7 @@
  *
  * 字段：
  *   key     —— EmulatorJS 的 EJS_core（system）标识
+ *   short   —— 界面缩写名（侧栏 / 卡片角标 / 播放页顶栏；完整名称放 label 作提示）
  *   label   —— 界面显示名
  *   exts    —— 归属该系统的 ROM 扩展名
  *   cores   —— 可用的核心（第一个为默认）
@@ -14,30 +15,35 @@
  */
 
 const SYSTEMS = [
-  { key: "nes", label: "FC / NES", exts: ["nes", "unf", "unif", "fds"], cores: ["fceumm", "nestopia"], save: "srm", bios: null },
-  { key: "snes", label: "SFC / SNES", exts: ["sfc", "smc", "swc", "fig", "bs", "st"], cores: ["snes9x"], save: "srm", bios: null },
-  { key: "gb", label: "Game Boy", exts: ["gb", "dmg"], cores: ["gambatte", "mgba"], save: "srm", bios: null },
-  { key: "gbc", label: "Game Boy Color", exts: ["gbc"], cores: ["gambatte", "mgba"], save: "srm", bios: null },
-  { key: "gba", label: "Game Boy Advance", exts: ["gba"], cores: ["mgba"], save: "srm", bios: "gba" },
-  { key: "segaMD", label: "MD / Genesis", exts: ["md", "gen", "smd", "68k", "sgd"], cores: ["genesis_plus_gx", "picodrive"], save: "srm", bios: null },
-  { key: "sega32x", label: "32X", exts: ["32x"], cores: ["picodrive"], save: "srm", bios: null },
-  { key: "segaMS", label: "Master System", exts: ["sms"], cores: ["smsplus", "genesis_plus_gx"], save: "srm", bios: null },
-  { key: "segaGG", label: "Game Gear", exts: ["gg"], cores: ["genesis_plus_gx"], save: "srm", bios: null },
-  { key: "segaCD", label: "Mega CD", exts: ["cue", "chd"], cores: ["genesis_plus_gx"], save: "srm", bios: "segacd", folder: ["segacd", "megacd", "sega cd"], folderOnly: true },
-  { key: "arcade", label: "街机 (FBNeo)", exts: ["zip", "7z"], cores: ["fbneo", "fbalpha2012_cps1", "fbalpha2012_cps2"], save: null, bios: "arcade", folder: ["arcade", "cps", "neogeo", "mame"] },
-  { key: "atari2600", label: "Atari 2600", exts: ["a26"], cores: ["stella2014"], save: null, bios: null },
-  { key: "atari7800", label: "Atari 7800", exts: ["a78"], cores: ["prosystem"], save: null, bios: null },
-  { key: "atari5200", label: "Atari 5200", exts: ["a52"], cores: ["a5200"], save: "srm", bios: null },
-  { key: "pce", label: "PC Engine", exts: ["pce"], cores: ["mednafen_pce"], save: "srm", bios: null },
-  { key: "ngp", label: "Neo Geo Pocket", exts: ["ngp", "ngc"], cores: ["mednafen_ngp"], save: "srm", bios: null },
-  { key: "ws", label: "WonderSwan", exts: ["ws", "wsc", "pc2"], cores: ["mednafen_wswan"], save: "srm", bios: null },
-  { key: "lynx", label: "Atari Lynx", exts: ["lnx"], cores: ["handy"], save: null, bios: "lynx" },
-  { key: "vb", label: "Virtual Boy", exts: ["vb", "vboy"], cores: ["beetle_vb"], save: "srm", bios: null },
-  { key: "coleco", label: "ColecoVision", exts: ["col", "cv"], cores: ["gearcoleco"], save: "srm", bios: "coleco" },
-  { key: "amiga", label: "Amiga", exts: ["adf", "adz", "dms", "fdi", "ipf", "hdf", "lha", "uae"], cores: ["puae"], save: "nvr", bios: "amiga" },
-  { key: "c64", label: "Commodore 64", exts: ["d64", "d71", "d81", "t64", "prg", "crt", "x64"], cores: ["vice_x64"], save: "nvr", bios: null },
-  { key: "cpc", label: "Amstrad CPC", exts: ["dsk", "sna", "cdt", "voc", "cpr"], cores: ["cap32", "crocods"], save: "SNA", bios: null },
-  { key: "zx", label: "ZX Spectrum", exts: ["tzx", "tap", "z80", "rzx", "scl", "trd"], cores: ["fuse"], save: null, bios: null },
+  { key: "nes", short: "FC", label: "FC / NES", exts: ["nes", "unf", "unif", "fds"], cores: ["fceumm", "nestopia"], save: "srm", bios: null },
+  { key: "snes", short: "SFC", label: "SFC / SNES", exts: ["sfc", "smc", "swc", "fig", "bs", "st"], cores: ["snes9x"], save: "srm", bios: null },
+  { key: "gb", short: "GB", label: "Game Boy", exts: ["gb", "dmg"], cores: ["gambatte", "mgba"], save: "srm", bios: null },
+  { key: "gbc", short: "GBC", label: "Game Boy Color", exts: ["gbc"], cores: ["gambatte", "mgba"], save: "srm", bios: null },
+  { key: "gba", short: "GBA", label: "Game Boy Advance", exts: ["gba"], cores: ["mgba"], save: "srm", bios: "gba" },
+  { key: "segaMD", short: "MD", label: "MD / Genesis", exts: ["md", "gen", "smd", "68k", "sgd"], cores: ["genesis_plus_gx", "picodrive"], save: "srm", bios: null },
+  { key: "sega32x", short: "32X", label: "32X", exts: ["32x"], cores: ["picodrive"], save: "srm", bios: null },
+  { key: "segaMS", short: "SMS", label: "Master System", exts: ["sms"], cores: ["smsplus", "genesis_plus_gx"], save: "srm", bios: null },
+  { key: "segaGG", short: "GG", label: "Game Gear", exts: ["gg"], cores: ["genesis_plus_gx"], save: "srm", bios: null },
+  { key: "segaSG", short: "SG", label: "SG-1000 / SC-3000", exts: ["sg", "sc"], cores: ["genesis_plus_gx"], save: "srm", bios: null, folder: ["sg-1000", "sg1000", "sc-3000", "sc3000"] },
+  { key: "segaCD", short: "MCD", label: "Mega CD", exts: ["cue", "chd", "iso"], cores: ["genesis_plus_gx"], save: "srm", bios: "segacd", folder: ["segacd", "megacd", "sega cd"], folderOnly: true },
+  { key: "arcade", short: "街机", label: "街机 (FBNeo)", exts: ["zip", "7z"], cores: ["fbneo", "fbalpha2012_cps1", "fbalpha2012_cps2"], save: null, bios: "arcade", folder: ["arcade", "cps", "neogeo", "mame"] },
+  { key: "atari2600", short: "2600", label: "Atari 2600", exts: ["a26"], cores: ["stella2014"], save: null, bios: null },
+  { key: "atari7800", short: "7800", label: "Atari 7800", exts: ["a78"], cores: ["prosystem"], save: null, bios: null },
+  { key: "atari5200", short: "5200", label: "Atari 5200", exts: ["a52"], cores: ["a5200"], save: "srm", bios: null },
+  { key: "pce", short: "PCE", label: "PC Engine", exts: ["pce"], cores: ["mednafen_pce"], save: "srm", bios: null },
+  { key: "ngp", short: "NGP", label: "Neo Geo Pocket", exts: ["ngp", "ngc"], cores: ["mednafen_ngp"], save: "srm", bios: null },
+  { key: "ws", short: "WS", label: "WonderSwan", exts: ["ws", "wsc", "pc2"], cores: ["mednafen_wswan"], save: "srm", bios: null },
+  { key: "lynx", short: "Lynx", label: "Atari Lynx", exts: ["lnx"], cores: ["handy"], save: null, bios: "lynx" },
+  { key: "vb", short: "VB", label: "Virtual Boy", exts: ["vb", "vboy"], cores: ["beetle_vb"], save: "srm", bios: null },
+  { key: "coleco", short: "Coleco", label: "ColecoVision", exts: ["col", "cv"], cores: ["gearcoleco"], save: "srm", bios: "coleco" },
+  { key: "amiga", short: "Amiga", label: "Amiga", exts: ["adf", "adz", "dms", "fdi", "ipf", "hdf", "lha", "uae"], cores: ["puae"], save: "nvr", bios: "amiga" },
+  { key: "c64", short: "C64", label: "Commodore 64", exts: ["d64", "d71", "d81", "t64", "prg", "crt", "x64"], cores: ["vice_x64"], save: "nvr", bios: null, folder: ["c64", "commodore 64"] },
+  { key: "vic20", short: "VIC", label: "Commodore VIC-20", exts: ["d64", "d71", "t64", "prg", "crt", "x64", "20", "40", "60", "a0", "b0", "rom"], cores: ["vice_xvic"], save: "nvr", bios: null, folder: ["vic20", "vic-20", "vic 20"] },
+  { key: "plus4", short: "P4", label: "Commodore Plus/4", exts: ["d64", "d71", "t64", "prg", "crt", "x64", "rom"], cores: ["vice_xplus4"], save: "nvr", bios: null, folder: ["plus4", "plus/4", "plus-4"] },
+  { key: "c128", short: "C128", label: "Commodore 128", exts: ["d64", "d71", "d81", "t64", "prg", "crt", "x64", "rom"], cores: ["vice_x128"], save: "nvr", bios: null, folder: ["c128", "commodore 128"] },
+  { key: "cpc", short: "CPC", label: "Amstrad CPC", exts: ["dsk", "sna", "cdt", "voc", "cpr"], cores: ["cap32", "crocods"], save: "SNA", bios: null },
+  { key: "zx", short: "ZX", label: "ZX Spectrum", exts: ["tzx", "tap", "z80", "rzx", "scl", "trd"], cores: ["fuse"], save: null, bios: null },
+  { key: "zx81", short: "ZX81", label: "ZX81", exts: ["p", "t81", "tzx"], cores: ["81"], save: null, bios: null, folder: ["zx81", "zx-81", "zx 81"] },
 ];
 
 // 扩展名 -> 系统（无歧义的那些）
@@ -103,6 +109,7 @@ function pick(key, ambiguous) {
 function listSystems() {
   return SYSTEMS.map((s) => ({
     key: s.key,
+    short: s.short,
     label: s.label,
     exts: s.exts,
     cores: s.cores,

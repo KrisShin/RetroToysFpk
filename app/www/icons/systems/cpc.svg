@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="cpc">
+  <defs>
+    <linearGradient id="g_cpc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e293b"/>
+      <stop offset="1" stop-color="#312e81"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="url(#g_cpc)" stroke="#93c5fd" stroke-opacity=".5" stroke-width="1.5"/>
+  <path d="M6 39 L14 23 L58 23 L58 38 Q58 44 52 44 L12 44 Q6 44 6 39 Z" fill="#1f242c" stroke="#4b5563" stroke-width="1.2"/>
+  <rect x="10" y="28" width="31" height="10" rx="1.5" fill="#0f1319"/>
+  <rect x="13" y="30" width="4" height="2.2" rx=".5" fill="#3b82f6"/>
+  <rect x="18" y="30" width="4" height="2.2" rx=".5" fill="#facc15"/>
+  <rect x="23" y="30" width="4" height="2.2" rx=".5" fill="#22c55e"/>
+  <rect x="28" y="30" width="4" height="2.2" rx=".5" fill="#ef4444"/>
+  <rect x="13" y="34" width="24" height="2" rx=".7" fill="#4b5563"/>
+  <rect x="44" y="25" width="12" height="12" rx="2" fill="#0b0f16" stroke="#6b7280" stroke-width="1"/>
+  <circle cx="48" cy="31" r="2.4" fill="#cbd5e1"/>
+  <circle cx="53" cy="31" r="2.4" fill="#cbd5e1"/>
+  <rect x="47" y="35" width="7" height="1.6" rx=".8" fill="#64748b"/>
+  <rect x="44" y="40" width="8" height="2" rx="1" fill="#0f1319"/>
+  <circle cx="54" cy="42" r="1.2" fill="#ef4444"/>
+</svg>

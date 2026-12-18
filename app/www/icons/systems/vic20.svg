@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="vic20">
+  <defs>
+    <linearGradient id="g_vic20" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5a2a12"/>
+      <stop offset="1" stop-color="#b45309"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="url(#g_vic20)" stroke="#fde68a" stroke-opacity=".5" stroke-width="1.5"/>
+  <path d="M7 39 L15 23 L57 23 L57 38 Q57 44 51 44 L13 44 Q7 44 7 39 Z" fill="#e7dcc3" stroke="#bfb295" stroke-width="1.2"/>
+  <rect x="12" y="27" width="38" height="11" rx="2" fill="#3b2a20"/>
+  <path d="M15 30 h32 M15 33 h32 M15 36 h20" stroke="#c9b79a" stroke-width="1.2" stroke-linecap="round"/>
+  <rect x="44" y="26" width="3" height="2.2" rx=".5" fill="#f97316"/>
+  <rect x="48" y="26" width="3" height="2.2" rx=".5" fill="#f97316"/>
+  <rect x="44" y="29" width="3" height="2.2" rx=".5" fill="#ef4444"/>
+  <rect x="48" y="29" width="3" height="2.2" rx=".5" fill="#ef4444"/>
+  <rect x="48" y="39" width="6" height="2" rx="1" fill="#3b2a20"/>
+  <circle cx="53" cy="42" r="1.2" fill="#ef4444"/>
+</svg>
