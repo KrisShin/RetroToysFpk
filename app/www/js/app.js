@@ -496,7 +496,34 @@ function syncAdvancedVisibility() {
     return el && !el.hidden;
   });
   details.hidden = !anyVisible;
+  const mobileBtn = $("#mobile-settings");
+  if (mobileBtn) mobileBtn.hidden = !anyVisible;
 }
+
+// 手机端高级设置弹层
+(function bindMobileSettings() {
+  const details = $("#advanced-details");
+  const btn = $("#mobile-settings");
+  if (!details || !btn) return;
+  const foot = details.closest(".sidebar-foot");
+  btn.addEventListener("click", () => {
+    details.open = true;
+    document.body.classList.add("mobile-settings-open");
+  });
+  details.addEventListener("toggle", () => {
+    if (!details.open) document.body.classList.remove("mobile-settings-open");
+  });
+  if (foot) {
+    foot.addEventListener("click", (e) => {
+      if (e.target === foot) details.open = false;
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && details.open && document.body.classList.contains("mobile-settings-open")) {
+      details.open = false;
+    }
+  });
+})();
 
 // 诊断入口：默认隐藏，只有 diag.js 成功加载时才显示；开关状态存 localStorage。
 function bindDiagnostics() {
