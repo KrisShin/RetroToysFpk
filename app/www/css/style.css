@@ -456,13 +456,86 @@ select {
 }
 
 @media (max-width: 860px) {
-  .layout { grid-template-columns: 1fr; padding: 14px; }
-  .sidebar { position: static; max-height: none; }
-  .systems { flex-direction: row; flex-wrap: wrap; }
-  .sys-item { width: auto; }
-  /* 手机端保留预取/诊断控件；用户信息不是主操作，窄屏隐藏。 */
-  .sidebar-foot { display: flex; }
+  /* 手机端：品牌与操作分两行；机型改为横向滚动筛选条；高级设置移到列表后 */
+  .topbar {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .brand { width: 100%; gap: 10px; }
+  .brand-icon { width: 28px; height: 28px; }
+  .brand-text h1 { font-size: 16px; }
+  .brand-text span { font-size: 11.5px; }
+
+  .topbar-actions {
+    margin-left: 0;
+    width: 100%;
+    gap: 6px;
+    min-width: 0;
+  }
+  .search { flex: 1 1 auto; min-width: 0; padding: 0 10px; }
+  .search input { width: 100%; min-width: 0; }
+  .topbar-actions select {
+    flex: none;
+    max-width: 104px;
+    padding: 0 4px 0 8px;
+    font-size: 13px;
+  }
+  .topbar-actions .btn {
+    flex: none;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+  .topbar-actions .btn span { display: none; }
+  .topbar-actions select, .search { height: 34px; }
+
+  .layout {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding: 4px 12px 20px;
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+  }
+  .sidebar { display: contents; }
+  .systems {
+    order: 1;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    width: 100%;
+    padding: 2px 0 6px;
+    padding-right: 12px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .systems::-webkit-scrollbar { display: none; }
+  .sys-item {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    gap: 6px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--bg-soft);
+    white-space: nowrap;
+  }
+  .sys-item .sys-logo { width: 20px; height: 20px; border-radius: 5px; }
+  .sys-item .label { flex: none; font-size: 12.5px; }
+  .sys-item .count { font-size: 10.5px; padding: 1px 6px; }
+
+  .content { order: 2; width: 100%; min-width: 0; min-height: 50vh; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(138px, 1fr)); gap: 12px; }
+  .card-title { font-size: 13px; }
+
+  .sidebar-foot { order: 3; display: flex; width: 100%; margin-top: 4px; }
   .userbox { display: none; }
-  .search input { width: 120px; }
-  .topbar { flex-wrap: wrap; }
+  .tips { display: none; }
 }
